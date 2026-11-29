@@ -43,7 +43,14 @@
 @foreach($customers as $customer)
 <div class="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3">
 <div class="min-w-0"><p class="truncate font-medium">{{ $customer->name }}</p><p class="text-xs text-slate-500">{{ $customer->code }}</p></div>
-<a href="{{ route('finance.customers.statement', $customer) }}" class="shrink-0 rounded-full bg-white px-3 py-2 text-xs shadow-sm">Download statement CSV</a>
+<div class="flex shrink-0 flex-wrap items-center gap-2">
+<form method="POST" action="{{ route('finance.customers.reminders.update', $customer) }}" class="flex items-center gap-2">@csrf @method('PATCH')
+<input type="hidden" name="statement_reminders_enabled" value="0">
+<label class="flex items-center gap-1 text-xs text-slate-600"><input type="checkbox" name="statement_reminders_enabled" value="1" @checked($customer->statement_reminders_enabled)> Reminders</label>
+<select name="statement_reminder_interval_days" class="rounded-lg bg-white p-2 text-xs shadow-sm"><option value="3" @selected($customer->statement_reminder_interval_days == 3)>3 days</option><option value="7" @selected($customer->statement_reminder_interval_days == 7)>7 days</option><option value="14" @selected($customer->statement_reminder_interval_days == 14)>14 days</option><option value="30" @selected($customer->statement_reminder_interval_days == 30)>30 days</option></select>
+<button class="rounded-full bg-slate-900 px-3 py-2 text-xs text-white">Save</button></form>
+<a href="{{ route('finance.customers.statement', $customer) }}" class="rounded-full bg-white px-3 py-2 text-xs shadow-sm">Statement CSV</a>
+</div>
 </div>
 @endforeach
 </div></div>
