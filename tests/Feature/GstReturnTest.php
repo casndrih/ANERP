@@ -202,6 +202,15 @@ final class GstReturnTest extends TestCase
         $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-withholding.index'))
             ->post(route('finance.gst-withholding.store'), $payload)->assertSessionHasErrors('withheld_amount');
+
+        $reverser = $this->owner($company, 'gst-return-reverser');
+        $this->actingAs($reverser)->withSession($this->testSession($company, $reverser))
+            ->post(route('finance.gst-withholding.reverse', $certificate->id))
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_gst_withholding_certificates', [
+            'id' => $certificate->id, 'status' => 'reversed',
+        ]);
+        self::assertNotNull(DB::table('customer_gst_withholding_certificates')->find($certificate->id)->reversal_journal_entry_id);
     }
 
     private function fixture(bool $withBranch = false): array
