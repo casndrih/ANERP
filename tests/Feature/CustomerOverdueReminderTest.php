@@ -56,6 +56,25 @@ final class CustomerOverdueReminderTest extends TestCase
         ]);
     }
 
+
+    public function test_reminder_history_is_company_scoped_and_filterable(): void
+    {
+        [$company, $customer, , $user] = $this->fixture(false);
+        DB::table('customer_statement_reminders')->insert([
+            'company_id'=>$company->id,'customer_id'=>$customer->id,'reminder_date'=>'2026-11-29',
+            'recipient_email'=>$customer->email,'overdue_invoice_count'=>2,'overdue_amount'=>250,
+            'status'=>'failed','failure_reason'=>'SMTP unavailable','created_at'=>now(),'updated_at'=>now(),
+        ]);
+        $this->actingAs($user)->withSession($this->sessionData($company,$user))
+            ->get(route('finance.customer-reminders.index',['status'=>'failed']))
+            ->assertOk()->assertSee('Overdue reminder history')->assertSee('SMTP unavailable')->assertSee('accounts@example.test');
+    }
+
+    private function sessionData(Company $company, User $user): array
+    {
+        return ['active_company_id'=>$company->id,'mfa_verified_user_id'=>$user->id];
+    }
+
     private function fixture(bool $withInvoice = true): array
     {
         $company = Company::create(['name' => 'Reminder Co', 'is_active' => true]);

@@ -20,6 +20,7 @@ use App\Http\Controllers\CustomerCreditNoteController;
 use App\Http\Controllers\CustomerRefundController;
 use App\Http\Controllers\CustomerStatementController;
 use App\Http\Controllers\CustomerReminderSettingsController;
+use App\Http\Controllers\CustomerReminderHistoryController;
 use App\Http\Controllers\MfaController;
 use App\Http\Controllers\HumanResourcesController;
 use App\Http\Controllers\PayrollController;
@@ -127,6 +128,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/finance/invoices/{invoice}/post', [FinanceController::class, 'postInvoice'])->name('finance.invoices.post');
     Route::get('/finance/customers/{customer}/statement.csv', [CustomerStatementController::class, 'download'])->name('finance.customers.statement');
     Route::patch('/finance/customers/{customer}/reminders', [CustomerReminderSettingsController::class, 'update'])->name('finance.customers.reminders.update');
+    Route::get('/finance/customer-reminders', [CustomerReminderHistoryController::class, 'index'])->name('finance.customer-reminders.index');
     Route::get('/finance/payments', [SupplierPaymentController::class, 'index'])->name('finance.payments.index');
     Route::post('/finance/payments', [SupplierPaymentController::class, 'store'])->name('finance.payments.store');
     Route::post('/finance/payments/{payment}/post', [SupplierPaymentController::class, 'post'])->name('finance.payments.post');
