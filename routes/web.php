@@ -70,6 +70,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::get('/inventory/bins', [WarehouseBinController::class, 'index'])->name('inventory.bins.index');
     Route::post('/inventory/bins', [WarehouseBinController::class, 'store'])->name('inventory.bins.store');
     Route::post('/inventory/bins/putaway', [WarehouseBinController::class, 'putaway'])->name('inventory.bins.putaway');
+    Route::post('/inventory/bins/transfer', [WarehouseBinController::class, 'transfer'])->name('inventory.bins.transfer');
     Route::get('/inventory/movements', [StockMovementController::class, 'index'])->name('inventory.movements.index');
     Route::get('/inventory/counts', [StockCountController::class, 'index'])->name('inventory.counts.index');
     Route::post('/inventory/counts', [StockCountController::class, 'store'])->name('inventory.counts.store');
