@@ -116,7 +116,7 @@ final class SalesOrderWorkflowTest extends TestCase
 
     public function test_fulfilled_order_supports_partial_dispatches_and_proof_of_delivery_without_over_dispatch(): void
     {
-        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = $this->fixture();
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller, $poster] = $this->fixture();
         InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 5, 3, $creator->id, 'dispatch_opening');
 
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
@@ -148,7 +148,14 @@ final class SalesOrderWorkflowTest extends TestCase
                 'scan_code' => $product->sku, 'quantity' => 1.25,
             ])->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.scan', $dispatch->id), [
+                'scan_code' => $product->sku, 'quantity' => 0.01,
+            ])->assertSessionHasErrors('quantity');
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
+        $invoiceId = $order->refresh()->customer_invoice_id;
+        $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
+            ->post(route('finance.invoices.post', $invoiceId))->assertSessionHasErrors('invoice');
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.pod', $dispatch->id), [
                 'received_by' => 'Site Receiver', 'pod_reference' => 'SIGNED-DN-001',
