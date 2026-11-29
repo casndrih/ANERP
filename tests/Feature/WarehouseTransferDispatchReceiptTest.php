@@ -108,6 +108,47 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
             ->assertUnprocessable();
     }
 
+
+    public function test_reconciliation_is_company_scoped_and_date_filters_are_applied(): void
+    {
+        [$companyA, $branchA, $sourceA, $destinationA, $productA, $userA] = $this->fixture();
+        [$companyB, $branchB, $sourceB, $destinationB, $productB, $userB] = $this->fixture();
+
+        foreach ([[$companyA, $sourceA, $destinationA, $productA, $userA], [$companyB, $sourceB, $destinationB, $productB, $userB]] as [$company, $source, $destination, $product, $user]) {
+            $this->actingAs($user)->withSession($this->sessionData($company, $user))
+                ->post(route('inventory.movements.transfer'), [
+                    'from_warehouse_id' => $source->id,
+                    'to_warehouse_id' => $destination->id,
+                    'product_id' => $product->id,
+                    'quantity' => 1,
+                    'unit_cost' => 2,
+                ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+
+        $ownTransfer = DB::table('stock_transfers')->where('company_id', $companyA->id)->first();
+        $foreignTransfer = DB::table('stock_transfers')->where('company_id', $companyB->id)->first();
+
+        $page = $this->actingAs($userA)->withSession($this->sessionData($companyA, $userA))
+            ->get(route('inventory.transfers.reconciliation'));
+        $page->assertOk()
+            ->assertViewHas('transfers', fn ($items) => $items->count() === 1)
+            ->assertSee($ownTransfer->transfer_number)
+            ->assertDontSee($foreignTransfer->transfer_number);
+
+        $csv = $this->actingAs($userA)->withSession($this->sessionData($companyA, $userA))
+            ->get(route('inventory.transfers.reconciliation.export'));
+        $csv->assertOk();
+        $csvContent = $csv->streamedContent();
+        $this->assertStringContainsString($ownTransfer->transfer_number, $csvContent);
+        $this->assertStringNotContainsString($foreignTransfer->transfer_number, $csvContent);
+
+        $futureDate = now()->addDay()->toDateString();
+        $this->actingAs($userA)->withSession($this->sessionData($companyA, $userA))
+            ->get(route('inventory.transfers.reconciliation', ['from_date' => $futureDate]))
+            ->assertOk()
+            ->assertViewHas('transfers', fn ($items) => $items->isEmpty());
+    }
+
     private function fixture(): array
     {
         $company=Company::create(['name'=>'Transfer Test Co','is_active'=>true]);
