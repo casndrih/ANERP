@@ -66,7 +66,7 @@ final class GstReturnTest extends TestCase
         $this->actingAs($preparer)->withSession($this->session($company, $preparer))
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'quarterly', 'period_from' => '2026-10-01', 'period_to' => '2026-12-30'])
-            ->assertSessionHasErrors('period_to');
+            ->assertSessionHasErrors('frequency');
     }
 
 
@@ -100,6 +100,7 @@ final class GstReturnTest extends TestCase
         self::assertSame('0.00', $return->input_gst);
         self::assertSame('10.00', $return->net_payable);
         self::assertSame('2.00', $return->section65a_credit);
+        self::assertSame('8.00', $return->net_after_section65a_credit);
         $summary = json_decode($return->summary_snapshot, true, 512, JSON_THROW_ON_ERROR);
         self::assertSame(110.0, $summary['g1_line_5_taxable_sales_pgk']);
         self::assertSame(10.0, $summary['g1_line_6_output_debits_pgk']);
