@@ -236,6 +236,9 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->assertDatabaseHas('stock_bin_movements', [
             'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'pick', 'quantity' => 2,
         ]);
+        $this->assertDatabaseHas('stock_bin_movements', [
+            'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'dispatch_complete', 'quantity' => 2,
+        ]);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame(2.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
