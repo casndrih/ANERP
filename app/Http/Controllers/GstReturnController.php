@@ -31,7 +31,7 @@ class GstReturnController extends Controller
         $branchId = CompanyAuthorizer::activeBranchId($request);
         $data = $request->validate([
             'period_from' => ['required', 'date'], 'period_to' => ['required', 'date', 'after_or_equal:period_from'],
-            'frequency' => ['required', 'in:monthly,quarterly'],
+            'frequency' => ['required', 'in:monthly'],
             'section65a_credit' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
             'section65a_reference' => ['nullable', 'string', 'max:120'],
             'deferred_import_liability' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
@@ -43,8 +43,7 @@ class GstReturnController extends Controller
         ]);
         $from = Carbon::parse($data['period_from'])->startOfDay();
         $to = Carbon::parse($data['period_to'])->startOfDay();
-        $months = $data['frequency'] === 'monthly' ? 1 : 3;
-        if ($from->day !== 1 || !$to->isLastOfMonth() || !$from->copy()->addMonthsNoOverflow($months)->subDay()->isSameDay($to)) {
+        if ($from->day !== 1 || !$to->isLastOfMonth() || !$from->copy()->addMonthNoOverflow()->subDay()->isSameDay($to)) {
             throw ValidationException::withMessages(['period_to' => 'Select a complete calendar month or quarter matching the filing frequency.']);
         }
          $company = Company::findOrFail($companyId);
@@ -79,6 +78,7 @@ class GstReturnController extends Controller
             $line12 = round($s['input_before_adjustments'] + $deferredImport - $exemptAdjustment - $privateAdjustment, 2);
             if ($line12 < -0.01) throw ValidationException::withMessages(['exempt_input_adjustment' => 'Input credit adjustments cannot exceed GST paid on business inputs.']);
             $line15 = round($line13 - $line12, 2);
+            $settlementBalance = round($line15 - $section65aCredit, 2);
             $outputDifference = round($s['ledger_output'] - $line13, 2);
             $inputDifference = round($s['ledger_input'] - $line12, 2);
             $reconciliationStatus = abs($outputDifference) <= .01 && abs($inputDifference) <= .01 ? 'reconciled' : 'mismatch';
@@ -119,7 +119,7 @@ class GstReturnController extends Controller
                 'private_use_input_adjustment' => $privateAdjustment, 'adjustment_evidence_reference' => $data['adjustment_evidence_reference'] ?? null,
                 'province_schedule' => json_encode($provinceSales, JSON_THROW_ON_ERROR),
                 'section65a_reference' => $data['section65a_reference'] ?? null,
-                'net_payable' => $summary['net_payable_pgk'],
+                'net_payable' => $summary['net_payable_pgk'], 'net_after_section65a_credit' => $settlementBalance,
                 'ledger_output_gst' => $s['ledger_output'], 'ledger_input_gst' => $s['ledger_input'],
                 'output_difference' => $outputDifference, 'input_difference' => $inputDifference,
                 'reconciliation_status' => $reconciliationStatus,
