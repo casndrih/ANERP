@@ -27,8 +27,8 @@ class WarehouseBinController extends Controller
         $products = Product::where('company_id', $companyId)->where('is_active', true)->where('track_stock', true)->orderBy('name')->get();
         $balances = DB::table('stock_bin_movements')
             ->where('company_id', $companyId)
-            ->selectRaw('warehouse_bin_id, product_id, SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\') THEN -quantity ELSE 0 END) AS on_hand')
-            ->groupBy('warehouse_bin_id', 'product_id')->havingRaw('SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\') THEN -quantity ELSE 0 END) > 0')
+            ->selectRaw("warehouse_bin_id, product_id, SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','dispatch_complete') THEN -quantity ELSE 0 END) AS on_hand")
+            ->groupBy('warehouse_bin_id', 'product_id')->havingRaw("SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','dispatch_complete') THEN -quantity ELSE 0 END) > 0")
             ->get();
         $balanceProducts = Product::whereIn('id', $balances->pluck('product_id')->unique())->get()->keyBy('id');
         return view('inventory.bins.index', compact('warehouses', 'bins', 'products', 'balances', 'balanceProducts'));
