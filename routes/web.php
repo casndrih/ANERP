@@ -127,6 +127,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/finance/invoices', [FinanceController::class, 'storeInvoice'])->name('finance.invoices.store');
     Route::post('/finance/invoices/{invoice}/post', [FinanceController::class, 'postInvoice'])->name('finance.invoices.post');
     Route::get('/finance/customers/{customer}/statement.csv', [CustomerStatementController::class, 'download'])->name('finance.customers.statement');
+    Route::get('/finance/customers/{customer}/statement.pdf', [CustomerStatementController::class, 'pdf'])->name('finance.customers.statement.pdf');
+    Route::post('/finance/customers/{customer}/statement/email', [CustomerStatementController::class, 'email'])->name('finance.customers.statement.email');
+    Route::get('/finance/customers/{customer}/statement/deliveries', [CustomerStatementController::class, 'history'])->name('finance.customers.statement.history');
     Route::patch('/finance/customers/{customer}/reminders', [CustomerReminderSettingsController::class, 'update'])->name('finance.customers.reminders.update');
     Route::get('/finance/customer-reminders', [CustomerReminderHistoryController::class, 'index'])->name('finance.customer-reminders.index');
     Route::get('/finance/payments', [SupplierPaymentController::class, 'index'])->name('finance.payments.index');

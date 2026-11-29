@@ -52,6 +52,34 @@ final class CustomerStatementTest extends TestCase
             ->assertNotFound();
     }
 
+
+    public function test_customer_statement_pdf_download_returns_a_valid_pdf_document(): void
+    {
+        [$company, $branch, $customer, $user, $revenue] = $this->fixture();
+        $this->invoice($company, $branch, $customer, $user, $revenue, 'INV-PDF-001', '2026-11-20', 125);
+        $response = $this->actingAs($user)->withSession($this->sessionData($company, $user))
+            ->get(route('finance.customers.statement.pdf', $customer->id))
+            ->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-1.4', $response->getContent());
+        $this->assertStringContainsString('INV-PDF-001', $response->getContent());
+    }
+
+    public function test_statement_delivery_history_is_company_scoped(): void
+    {
+        [$company, , $customer, $user] = $this->fixture();
+        DB::table('customer_statement_deliveries')->insert([
+            'company_id'=>$company->id,'customer_id'=>$customer->id,'recipient_email'=>'customer@example.test',
+            'status'=>'failed','failure_reason'=>'SMTP unavailable','created_at'=>now(),'updated_at'=>now(),
+        ]);
+        $this->actingAs($user)->withSession($this->sessionData($company, $user))
+            ->get(route('finance.customers.statement.history',$customer->id))
+            ->assertOk()->assertSee('Statement delivery history')->assertSee('SMTP unavailable');
+        $otherCompany = Company::create(['name'=>'Isolated Statement Co','is_active'=>true]);
+        $otherCustomer = Customer::create(['company_id'=>$otherCompany->id,'code'=>'OTHER-STAT','name'=>'Other statement customer','is_active'=>true]);
+        $this->actingAs($user)->withSession($this->sessionData($company, $user))
+            ->get(route('finance.customers.statement.history',$otherCustomer->id))->assertNotFound();
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Statement Co', 'is_active' => true]);
