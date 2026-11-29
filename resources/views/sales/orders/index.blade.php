@@ -41,7 +41,14 @@
 <div class="flex flex-wrap justify-between gap-2"><strong>{{ $manifest->dispatch_number }}</strong><span class="font-semibold capitalize">{{ $manifest->status }}</span></div>
 <div class="text-slate-500">{{ $manifest->carrier_name }} {{ $manifest->vehicle_reference ? '· '.$manifest->vehicle_reference : '' }}</div>
 @foreach($manifest->lines as $manifestLine)<div>{{ $manifestLine->orderLine?->product?->name }} · {{ number_format((float)$manifestLine->quantity,3) }}</div>@endforeach
-@if($manifest->status==='prepared')<form method="POST" action="{{ route('sales.dispatches.dispatch',$manifest->id) }}" class="mt-2">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-white">Mark dispatched</button></form>@elseif($manifest->status==='dispatched')
+@if($manifest->status==='prepared')
+<div class="mt-2 space-y-1">@foreach($manifest->lines as $manifestLine)<div class="flex justify-between gap-2"><span>{{ $manifestLine->orderLine?->product?->sku }} · {{ $manifestLine->orderLine?->product?->name }}</span><strong>{{ number_format((float)$manifestLine->picked_quantity,3) }} / {{ number_format((float)$manifestLine->quantity,3) }} picked</strong></div>@endforeach</div>
+<form method="POST" action="{{ route('sales.dispatches.scan',$manifest->id) }}" class="mt-2 grid grid-cols-[1fr_90px_auto] gap-2">@csrf
+<input name="scan_code" required maxlength="120" autofocus placeholder="Scan / enter product SKU" class="min-w-0 rounded-lg bg-white p-2">
+<input name="quantity" type="number" min="0.001" step="0.001" value="1" required class="w-full rounded-lg bg-white p-2">
+<button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Record scan</button></form>
+<form method="POST" action="{{ route('sales.dispatches.dispatch',$manifest->id) }}" class="mt-2">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-white">Confirm picked & dispatch</button></form>
+@elseif($manifest->status==='dispatched')
 <form method="POST" action="{{ route('sales.dispatches.pod',$manifest->id) }}" class="mt-2 space-y-2">@csrf
 <input name="received_by" required maxlength="160" placeholder="Received by (customer/site representative)" class="w-full rounded-lg bg-white p-2">
 <input name="pod_reference" maxlength="255" placeholder="POD / signed docket reference" class="w-full rounded-lg bg-white p-2">
