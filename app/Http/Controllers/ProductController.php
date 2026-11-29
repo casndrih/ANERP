@@ -28,7 +28,7 @@ class ProductController extends Controller {
   if(count($codes)!==count(array_unique($codes))) throw ValidationException::withMessages(['barcode_aliases'=>'The same barcode was entered more than once for this product.']);
   foreach($codes as $code) {
    if(strlen($code)>120) throw ValidationException::withMessages(['barcode_aliases'=>'Each barcode must be 120 characters or fewer.']);
-   if(in_array(strlen($code),[8,12,13,14],true) && !self::validGtin($code)) throw ValidationException::withMessages(['barcode_aliases'=>"GTIN {$code} has an invalid check digit."]);
+   if(ctype_digit($code) && in_array(strlen($code),[8,12,13,14],true) && !self::validGtin($code)) throw ValidationException::withMessages(['barcode_aliases'=>"GTIN {$code} has an invalid check digit."]);
    if(DB::table('product_barcodes')->where('company_id',$companyId)->where('barcode',$code)->exists()) throw ValidationException::withMessages(['barcode_aliases'=>"Barcode {$code} is already assigned in this company."]);
   }
   unset($data['barcode_aliases']); $data['barcode']=$primary!==''?$primary:null; $data['company_id']=$companyId; $data['track_stock']=$request->boolean('track_stock');
@@ -36,7 +36,7 @@ class ProductController extends Controller {
    $product=Product::create($data);
    foreach($codes as $code) DB::table('product_barcodes')->insert([
     'company_id'=>$companyId,'product_id'=>$product->id,'barcode'=>$code,
-    'barcode_type'=>$code===$primary?'primary':(in_array(strlen($code),[8,12,13,14],true)?'gtin':'alias'),
+    'barcode_type'=>$code===$primary?'primary':(ctype_digit($code) && in_array(strlen($code),[8,12,13,14],true)?'gtin':'alias'),
     'created_at'=>now(),'updated_at'=>now(),
    ]);
   });
