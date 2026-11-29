@@ -267,7 +267,7 @@ final class SalesOrderWorkflowTest extends TestCase
     public function test_pod_signature_and_delivery_documents_are_stored_privately_and_downloaded_through_scoped_route(): void
     {
         [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller, $poster] = $this->fixture();
-        \\Illuminate\\Support\\Facades\\Storage::fake('local');
+        \Illuminate\Support\Facades\Storage::fake('local');
         InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 3, 3, $creator->id, 'pod_evidence_opening');
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->post(route('sales.orders.store'), ['warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>'SO-POD-EVIDENCE','order_date'=>'2026-11-30','gst_treatment'=>'out_of_scope','lines'=>[['product_id'=>$product->id,'quantity'=>1,'unit_price'=>10]]])
@@ -277,18 +277,18 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))->post(route('sales.orders.fulfill',$order->id))->assertRedirect()->assertSessionHasNoErrors();
         $line = $order->lines()->firstOrFail();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))->post(route('sales.dispatches.store',$order->id),['dispatch_number'=>'DN-POD-EVIDENCE','lines'=>[['sales_order_line_id'=>$line->id,'quantity'=>1]]])->assertRedirect()->assertSessionHasNoErrors();
-        $dispatch = \\App\\Models\\SalesDispatch::where('dispatch_number','DN-POD-EVIDENCE')->firstOrFail();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number','DN-POD-EVIDENCE')->firstOrFail();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))->post(route('sales.dispatches.scan',$dispatch->id),['scan_code'=>$product->sku,'quantity'=>1])->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))->post(route('sales.dispatches.dispatch',$dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))->post(route('sales.dispatches.pod',$dispatch->id),[
             'received_by'=>'Signed Receiver','pod_reference'=>'POD-IMAGE-001',
-            'signature_image'=>\\Illuminate\\Http\\UploadedFile::fake()->image('receiver-signature.png'),
-            'pod_files'=>[\\Illuminate\\Http\\UploadedFile::fake()->create('signed-docket.pdf',100,'application/pdf')],
+            'signature_image'=>\Illuminate\Http\UploadedFile::fake()->image('receiver-signature.png'),
+            'pod_files'=>[\Illuminate\Http\UploadedFile::fake()->create('signed-docket.pdf',100,'application/pdf')],
         ])->assertRedirect()->assertSessionHasNoErrors();
         $evidence = DB::table('sales_dispatch_pod_attachments')->where('sales_dispatch_id',$dispatch->id)->orderBy('id')->get();
         $this->assertCount(2,$evidence);
         $this->assertSame(['signature','document'],$evidence->pluck('evidence_type')->all());
-        foreach($evidence as $item) \\Illuminate\\Support\\Facades\\Storage::disk('local')->assertExists($item->storage_path);
+        foreach($evidence as $item) \Illuminate\Support\Facades\Storage::disk('local')->assertExists($item->storage_path);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company,$fulfiller))
             ->get(route('sales.dispatches.pod-evidence',[$dispatch->id,$evidence[0]->id]))
             ->assertOk()->assertHeader('content-type','image/png');
