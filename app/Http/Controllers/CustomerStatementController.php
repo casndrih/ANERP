@@ -1,13 +1,13 @@
 <?php
 
-namespace App\\Http\\Controllers;
+namespace App\Http\Controllers;
 
-use App\\Models\\Customer;
-use App\\Models\\CustomerCreditNote;
-use App\\Models\\CustomerInvoice;
-use App\\Support\\CompanyAuthorizer;
-use Illuminate\\Http\\Request;
-use Illuminate\\Support\\Facades\\DB;
+use App\Models\Customer;
+use App\Models\CustomerCreditNote;
+use App\Models\CustomerInvoice;
+use App\Support\CompanyAuthorizer;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class CustomerStatementController extends Controller
 {
