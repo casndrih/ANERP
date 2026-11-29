@@ -21,6 +21,37 @@
 @forelse($orders as $order)<tr class="border-t align-top"><td class="p-3"><div class="font-semibold">{{ $order->order_number }}</div><div class="mt-1 text-xs text-slate-500">{{ $order->lines->count() }} lines</div></td><td class="p-3"><div>{{ $order->customer?->name }}</div><div class="text-xs text-slate-500">{{ $order->warehouse?->name }}</div></td><td class="p-3">{{ $order->order_date?->format('Y-m-d') }}</td><td class="p-3 text-right tabular-nums"><div>K {{ number_format((float)$order->net_amount,2) }}</div><div class="text-xs text-slate-500">GST K {{ number_format((float)$order->gst_amount,2) }}</div><div class="font-semibold">K {{ number_format((float)$order->total_amount,2) }}</div></td><td class="p-3"><div class="font-semibold capitalize">{{ $order->status }}</div>
 <div class="mt-2 flex flex-wrap gap-2">@if($order->status==='draft')<form method="POST" action="{{ route('sales.orders.approve',$order->id) }}">@csrf<button class="rounded-full bg-blue-600 px-3 py-1.5 text-xs text-white">Approve</button></form>@elseif($order->status==='approved')<form method="POST" action="{{ route('sales.orders.fulfill',$order->id) }}">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-xs text-white">Fulfil & create invoice</button></form>@endif
 @if(in_array($order->status,['draft','approved']))<form method="POST" action="{{ route('sales.orders.cancel',$order->id) }}">@csrf<button class="rounded-full bg-white px-3 py-1.5 text-xs text-red-700 shadow-sm">Cancel</button></form>@endif</div>
+@if($order->status==='fulfilled')
+<div class="mt-3 rounded-xl bg-blue-50 p-3">
+<div class="font-semibold text-xs">Dispatch / partial delivery</div>
+<form method="POST" action="{{ route('sales.dispatches.store',$order->id) }}" class="mt-2 space-y-2">@csrf
+<input name="dispatch_number" required maxlength="80" placeholder="Dispatch manifest number" class="w-full rounded-lg bg-white p-2 text-xs">
+<div class="grid grid-cols-2 gap-2"><input name="carrier_name" maxlength="160" placeholder="Carrier" class="rounded-lg bg-white p-2 text-xs"><input name="vehicle_reference" maxlength="100" placeholder="Vehicle / waybill" class="rounded-lg bg-white p-2 text-xs"></div>
+@foreach($order->lines as $dispatchLine)
+<label class="flex items-center justify-between gap-2 text-xs"><span>{{ $dispatchLine->product?->name }} · ordered {{ number_format((float)$dispatchLine->quantity,3) }}</span><input name="lines[{{ $loop->index }}][sales_order_line_id]" type="hidden" value="{{ $dispatchLine->id }}"><input name="lines[{{ $loop->index }}][quantity]" type="number" min="0" step="0.001" max="{{ $dispatchLine->quantity }}" placeholder="Qty" class="w-24 rounded-lg bg-white p-2"></label>
+@endforeach
+<textarea name="dispatch_notes" rows="1" placeholder="Dispatch notes" class="w-full rounded-lg bg-white p-2 text-xs"></textarea>
+<button class="rounded-full bg-blue-600 px-3 py-1.5 text-xs text-white">Prepare manifest</button></form>
+</div>
+@endif
+@if($order->dispatches->isNotEmpty())
+<div class="mt-3 space-y-2">
+@foreach($order->dispatches as $manifest)
+<div class="rounded-xl bg-slate-50 p-3 text-xs">
+<div class="flex flex-wrap justify-between gap-2"><strong>{{ $manifest->dispatch_number }}</strong><span class="font-semibold capitalize">{{ $manifest->status }}</span></div>
+<div class="text-slate-500">{{ $manifest->carrier_name }} {{ $manifest->vehicle_reference ? '· '.$manifest->vehicle_reference : '' }}</div>
+@foreach($manifest->lines as $manifestLine)<div>{{ $manifestLine->orderLine?->product?->name }} · {{ number_format((float)$manifestLine->quantity,3) }}</div>@endforeach
+@if($manifest->status==='prepared')<form method="POST" action="{{ route('sales.dispatches.dispatch',$manifest->id) }}" class="mt-2">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-white">Mark dispatched</button></form>@elseif($manifest->status==='dispatched')
+<form method="POST" action="{{ route('sales.dispatches.pod',$manifest->id) }}" class="mt-2 space-y-2">@csrf
+<input name="received_by" required maxlength="160" placeholder="Received by (customer/site representative)" class="w-full rounded-lg bg-white p-2">
+<input name="pod_reference" maxlength="255" placeholder="POD / signed docket reference" class="w-full rounded-lg bg-white p-2">
+<textarea name="pod_notes" rows="1" placeholder="Delivery condition / notes" class="w-full rounded-lg bg-white p-2"></textarea>
+<button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Record proof of delivery</button></form>
+@else<div class="mt-1 text-slate-600">Received by {{ $manifest->received_by }} · {{ $manifest->delivered_at?->format('Y-m-d H:i') }} @if($manifest->pod_reference)· POD {{ $manifest->pod_reference }}@endif</div>@if($manifest->pod_notes)<div class="text-slate-500">{{ $manifest->pod_notes }}</div>@endif @endif
+</div>
+@endforeach
+</div>
+@endif
 @if($order->invoice)<div class="mt-2 rounded-lg bg-slate-50 p-2 text-xs"><div>Invoice {{ $order->invoice->invoice_number }} · {{ $order->invoice->status }}</div>@if($order->invoice->status==='draft')<form method="POST" action="{{ route('finance.invoices.post',$order->invoice->id) }}" class="mt-2">@csrf<button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Post invoice</button></form>@endif</div>@endif
 <div class="mt-2 space-y-1">@foreach($order->lines as $line)<div class="text-xs text-slate-500">{{ $line->product?->name }} · {{ number_format((float)$line->quantity,3) }} × K{{ number_format((float)$line->unit_price,2) }}</div>@endforeach</div></td></tr>
 @empty<tr><td colspan="5" class="p-8 text-center text-slate-500">No sales orders yet.</td></tr>@endforelse
