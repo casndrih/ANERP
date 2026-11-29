@@ -54,7 +54,7 @@ The K20 remains a customer liability until allocated or refunded through a separ
 - Posted receipts are not edited in place; corrections require controlled refund/reversal workflows.
 
 ## Remaining work before Phase 10 acceptance
-- Picking/packing scans, dispatch manifests, delivery runs and proof of delivery.
+- Picking/packing barcode scans and route/delivery-run planning remain outstanding. Dispatch manifests now support multiple partial deliveries per fulfilled order, carrier/vehicle references, dispatch confirmation and POD receiver/reference/notes; POD file uploads and mobile signature capture remain outstanding.
 - EFTPOS terminal integration and automated settlement matching.
 - Customer statements: company/branch-scoped CSV exports are implemented from the Finance customer list, with invoice debits, posted receipt allocations, posted credit notes, date-range filtering and brought-forward opening balances. PDF output, email delivery, statement history and automated overdue reminders remain outstanding.
 - Price lists, customer-specific pricing, discount permissions and approval thresholds.
@@ -95,3 +95,11 @@ This is an implementation candidate, not a production certification. It must pas
 - A unique company/customer/date log prevents duplicate sends on the same day. Successful sends enforce the configured repeat interval; failed attempts are retained with an error reason and can be retried by rerunning the command.
 - Customers without an email address cannot enable reminders. Delivery requires valid outbound mail transport configuration.
 - Configure the host scheduler to run `php artisan anerp:send-overdue-reminders` daily. Verify SMTP delivery and failure logs before enabling customers.
+
+
+## Dispatch manifests and proof of delivery
+- A fulfilled sales order can be split across multiple dispatch manifests. Each manifest records selected order-line quantities, carrier, vehicle/waybill reference and dispatch notes.
+- Dispatch quantities are checked under a sales-order lock against quantities already allocated to prepared, dispatched and delivered manifests. A line cannot be dispatched beyond the original order quantity.
+- Manifests move through prepared → dispatched → delivered. A dispatched manifest requires a named receiver before POD can be recorded; optional docket/POD reference and delivery-condition notes are retained with the user and timestamp.
+- Dispatch and POD actions are tenant- and active-branch-scoped and require the sales fulfilment permission.
+- Important current boundary: the existing sales-order fulfilment step still issues the full order quantity from inventory and creates one draft invoice before dispatch. Dispatch manifests split the physical delivery record only; they do not yet perform scan-based picking, decrement stock per dispatch, or generate per-shipment invoices. Do not treat this as a full warehouse wave-picking implementation.
