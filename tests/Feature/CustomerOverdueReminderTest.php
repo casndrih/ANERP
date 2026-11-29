@@ -42,7 +42,7 @@ final class CustomerOverdueReminderTest extends TestCase
             ->where('company_id', $company->id)->where('customer_id', $customer->id)->count());
     }
 
-    public function test_reminders_are_opt_in_and_do_not_include_current_or_paid_invoices(): void
+    public function test_reminders_are_opt_in_and_disabled_customers_are_not_contacted(): void
     {
         [$company, $customer] = $this->fixture(false);
         $customer->update(['statement_reminders_enabled' => false]);
