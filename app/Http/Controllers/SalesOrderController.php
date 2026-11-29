@@ -201,11 +201,6 @@ class SalesOrderController extends Controller
                     'gst_amount' => $line->gst_amount, 'total_amount' => $line->total_amount,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
-                InventoryLedger::record(
-                    $companyId, (int) $warehouse->id, (int) $line->product_id,
-                    'issue', (float) $line->quantity, 0, $request->user()->id,
-                    'sales_order', $document->id, 'Fulfilment of sales order ' . $document->order_number
-                );
             }
 
             $document->update([
@@ -214,7 +209,7 @@ class SalesOrderController extends Controller
             ]);
         });
 
-        return back()->with('status', 'Sales order fulfilled. Stock has been issued and a draft customer invoice is ready for independent posting.');
+        return back()->with('status', 'Sales order prepared for warehouse dispatch. Stock will be issued only when each picked dispatch is confirmed; a draft customer invoice is ready.');
     }
 
     public function cancel(Request $request, int $order)
