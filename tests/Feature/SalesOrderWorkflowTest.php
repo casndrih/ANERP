@@ -216,7 +216,7 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.dispatches.store', $order->id), [
                 'dispatch_number' => 'DN-BIN-001', 'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 2]],
             ])->assertRedirect()->assertSessionHasNoErrors();
-        $dispatch = \\App\\Models\\SalesDispatch::where('dispatch_number', 'DN-BIN-001')->firstOrFail();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number', 'DN-BIN-001')->firstOrFail();
 
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.scan', $dispatch->id), ['scan_code' => $product->sku, 'quantity' => 1])
