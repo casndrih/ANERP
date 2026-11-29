@@ -24,8 +24,13 @@ class SalesDispatchController extends Controller
             'dispatch_notes' => ['nullable', 'string', 'max:2000'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.sales_order_line_id' => ['required', 'integer', 'distinct'],
-            'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
+            'lines.*.quantity' => ['nullable', 'numeric', 'gt:0'],
         ]);
+
+        $data['lines'] = collect($data['lines'])->filter(fn ($row) => isset($row['quantity']) && $row['quantity'] !== '' && (float) $row['quantity'] > 0)->values()->all();
+        if (count($data['lines']) === 0) {
+            throw ValidationException::withMessages(['lines' => 'Enter a quantity for at least one order line.']);
+        }
 
         DB::transaction(function () use ($data, $order, $companyId, $branchId, $request) {
             $document = SalesOrder::where('company_id', $companyId)
