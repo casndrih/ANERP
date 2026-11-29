@@ -86,7 +86,7 @@ jobs:
           DB_USER="$(grep '^POSTGRES_USER=' .env | cut -d= -f2-)"
           RESTORE_DB="anerp_restore_drill"
           docker compose exec -T db createdb -U "$DB_USER" "$RESTORE_DB"
-          docker compose exec -T db pg_restore --no-owner --role "$DB_USER" -d "$RESTORE_DB" < "$DB_BACKUP"
+          docker compose exec -T db pg_restore --username "$DB_USER" --no-owner --role "$DB_USER" -d "$RESTORE_DB" < "$DB_BACKUP"
           RESTORED_MIGRATIONS="$(docker compose exec -T db psql -U "$DB_USER" -d "$RESTORE_DB" -Atqc 'SELECT COUNT(*) FROM migrations')"
           test "$RESTORED_MIGRATIONS" -gt 0
           docker compose exec -T db dropdb -U "$DB_USER" "$RESTORE_DB"
