@@ -80,10 +80,11 @@ class CustomerStatementController extends Controller
             ->when($period['to'] ?? null, fn ($rows, $date) => $rows->filter(fn ($entry) => $entry['date'] <= $date))
             ->values();
         $balance = $opening;
-        foreach ($entries as $index => $entry) {
+        $entries = $entries->map(function (array $entry) use (&$balance): array {
             $balance = round($balance + $entry['debit'] - $entry['credit'], 2);
-            $entries[$index]['balance'] = $balance;
-        }
+            $entry['balance'] = $balance;
+            return $entry;
+        });
 
         $filename = 'customer-statement-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $account->code) . '.csv';
         return response()->streamDownload(function () use ($account, $entries, $period, $opening, $balance) {
