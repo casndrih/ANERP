@@ -149,3 +149,11 @@ Cycle counts capture expected and physical quantities for one product/bin. Varia
 - Text-only receiver/POD references remain supported for backward compatibility. Signature capture is currently an uploaded image (including a camera capture), not a cryptographic digital-signature service or an in-browser drawn-signature pad.
 - Production operations must configure private storage backups, retention and malware scanning before accepting untrusted external files at scale.
 
+### Product barcode / GTIN registry and scan-to-pick
+
+- Product catalogue supports one primary barcode plus up to 20 additional identifiers, entered as newline-, comma- or semicolon-separated aliases.
+- GTIN-8, UPC-A / GTIN-12, EAN-13 / GTIN-13 and GTIN-14 values are checked using the GS1 check digit algorithm.
+- A company-scoped unique registry prevents a barcode from being assigned to multiple products within the same company. Existing product primary barcodes are migrated into the registry.
+- Warehouse dispatch picking resolves SKU, primary barcode and registered aliases to the exact product on the manifest; scans for products not on the manifest or already fully picked are rejected.
+- The original scan value is retained in the immutable pick-scan history. Existing SKU-based workflows remain supported.
+

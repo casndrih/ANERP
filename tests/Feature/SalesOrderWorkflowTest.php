@@ -57,9 +57,13 @@ final class SalesOrderWorkflowTest extends TestCase
                 'lines' => [['sales_order_line_id' => $lineForDispatch->id, 'quantity' => 2]],
             ])->assertRedirect()->assertSessionHasNoErrors();
         $dispatchForOrder = \App\Models\SalesDispatch::where('dispatch_number', 'DN-SO-001')->firstOrFail();
+        DB::table('product_barcodes')->insert([
+            'company_id' => $company->id, 'product_id' => $product->id, 'barcode' => 'CASE-PICK-001',
+            'barcode_type' => 'alias', 'created_at' => now(), 'updated_at' => now(),
+        ]);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.scan', $dispatchForOrder->id), [
-                'scan_code' => '4006381333931', 'quantity' => 2,
+                'scan_code' => 'CASE-PICK-001', 'quantity' => 2,
             ])->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatchForOrder->id))
