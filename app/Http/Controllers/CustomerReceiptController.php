@@ -327,4 +327,162 @@ class CustomerReceiptController extends Controller
 
         return back()->with('status', 'Customer receipt posted to the bank and accounts receivable ledger.');
     }
+
+
+    public function allocateAdvance(Request $request, int $receipt)
+    {
+        CompanyAuthorizer::requirePermission($request, 'finance.post');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'invoice_id' => ['required','integer',Rule::exists('customer_invoices','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('status','posted'))],
+            'amount' => ['required','numeric','gt:0'],
+            'allocation_date' => ['required','date'],
+            'description' => ['nullable','string','max:255'],
+        ]);
+
+        DB::transaction(function () use ($receipt,$companyId,$branchId,$request,$data) {
+            $document = CustomerReceipt::where('company_id',$companyId)
+                ->when($branchId,fn($q)=>$q->where('branch_id',$branchId))->lockForUpdate()->findOrFail($receipt);
+            abort_unless($document->status === 'posted',409,'Only posted customer receipts can fund an advance allocation.');
+            abort_if((int)$document->created_by === (int)$request->user()->id,403,'The receipt creator cannot allocate its posted advance.');
+            if ($data['allocation_date'] < $document->receipt_date->toDateString()) {
+                throw ValidationException::withMessages(['allocation_date'=>'Allocation date cannot be earlier than the original receipt date.']);
+            }
+            $invoice = CustomerInvoice::where('company_id',$companyId)->where('customer_id',$document->customer_id)
+                ->where('status','posted')->when($branchId,fn($q)=>$q->where('branch_id',$branchId))
+                ->lockForUpdate()->findOrFail($data['invoice_id']);
+            abort_unless((int)($invoice->branch_id ?? 0) === (int)($document->branch_id ?? 0),422,'Receipt and invoice branch attribution must match.');
+            abort_unless($invoice->currency === $document->currency,422,'Receipt and invoice currencies must match for advance allocation.');
+            if ($data['allocation_date'] < $invoice->invoice_date->toDateString()) {
+                throw ValidationException::withMessages(['allocation_date'=>'Advance allocation date cannot be earlier than the invoice date.']);
+            }
+
+            $receiptRate = (float)($document->exchange_rate ?: 1);
+            $invoiceRate = (float)($invoice->exchange_rate ?: 1);
+            $foreignAvailable = round((float)($document->currency_amount ?: $document->amount / $receiptRate)
+                - (float)DB::table('customer_receipt_allocations')->where('customer_receipt_id',$document->id)->sum('currency_amount'),2);
+            $refundBase = (float)CustomerRefund::where('company_id',$companyId)->where('customer_receipt_id',$document->id)
+                ->whereIn('status',['draft','posted'])->sum('amount');
+            $foreignAvailable = round($foreignAvailable - ($refundBase / $receiptRate),2);
+            $foreignAmount = round((float)$data['amount'],2);
+            if ($foreignAmount > $foreignAvailable + 0.009) {
+                throw ValidationException::withMessages(['amount'=>'Allocation exceeds the unallocated balance of this customer advance.']);
+            }
+
+            $invoiceBaseAmount = round($foreignAmount * $invoiceRate,2);
+            $receiptBaseAmount = round($foreignAmount * $receiptRate,2);
+            $paid = (float)DB::table('customer_receipt_allocations')
+                ->join('customer_receipts','customer_receipts.id','=','customer_receipt_allocations.customer_receipt_id')
+                ->where('customer_receipt_allocations.customer_invoice_id',$invoice->id)
+                ->where('customer_receipts.company_id',$companyId)->whereIn('customer_receipts.status',['draft','posted'])
+                ->sum('customer_receipt_allocations.amount');
+            $credits = (float)CustomerCreditNote::where('company_id',$companyId)->where('customer_invoice_id',$invoice->id)
+                ->whereIn('status',['draft','posted'])->sum('amount');
+            $outstanding = round((float)$invoice->amount - $paid - $credits,2);
+            if ($invoiceBaseAmount > $outstanding + 0.009) {
+                throw ValidationException::withMessages(['amount'=>'Advance allocation exceeds the invoice balance remaining after receipts and credit notes.']);
+            }
+
+            $advances = Account::where('company_id',$companyId)->where('account_code','2500')->firstOrFail();
+            $ar = Account::where('company_id',$companyId)->where('account_code','1100')->firstOrFail();
+            abort_unless($advances->account_type === 'liability' && $advances->normal_balance === 'credit',422,'Customer deposits account 2500 must be a credit-normal liability.');
+            abort_unless($ar->account_type === 'asset' && $ar->normal_balance === 'debit',422,'AR control account 1100 must be a debit-normal asset.');
+
+            $difference = round($receiptBaseAmount - $invoiceBaseAmount,2);
+            $journal = JournalEntry::create([
+                'company_id'=>$companyId,'branch_id'=>$document->branch_id,
+                'journal_number'=>'JV-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                'journal_date'=>$data['allocation_date'],'source'=>'customer_receipt_advance_allocation','status'=>'posted',
+                'description'=>'Apply customer advance '.$document->receipt_number.' to invoice '.$invoice->invoice_number.' · '.($data['description'] ?? 'Advance allocation'),
+                'created_by'=>$document->created_by,'posted_by'=>$request->user()->id,'posted_at'=>now(),
+            ]);
+            JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$advances->id,'description'=>'Release customer advance','debit'=>$receiptBaseAmount,'credit'=>0]);
+            JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$ar->id,'description'=>'Settle customer invoice','debit'=>0,'credit'=>$invoiceBaseAmount]);
+            if ($difference > 0) {
+                $gain = Account::firstOrCreate(['company_id'=>$companyId,'account_code'=>'7100'],['name'=>'Realized foreign exchange gain','account_type'=>'income','normal_balance'=>'credit','is_control_account'=>false,'is_active'=>true]);
+                abort_unless($gain->account_type === 'income' && $gain->normal_balance === 'credit',422,'FX gain account 7100 must be credit-normal income.');
+                JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$gain->id,'description'=>'Realized FX gain on customer advance allocation','debit'=>0,'credit'=>$difference]);
+            } elseif ($difference < 0) {
+                $loss = Account::firstOrCreate(['company_id'=>$companyId,'account_code'=>'7200'],['name'=>'Realized foreign exchange loss','account_type'=>'expense','normal_balance'=>'debit','is_control_account'=>false,'is_active'=>true]);
+                abort_unless($loss->account_type === 'expense' && $loss->normal_balance === 'debit',422,'FX loss account 7200 must be debit-normal expense.');
+                JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$loss->id,'description'=>'Realized FX loss on customer advance allocation','debit'=>abs($difference),'credit'=>0]);
+            }
+
+            CustomerReceiptAllocation::create([
+                'customer_receipt_id'=>$document->id,'customer_invoice_id'=>$invoice->id,
+                'amount'=>$invoiceBaseAmount,'currency_amount'=>$foreignAmount,'receipt_base_amount'=>$receiptBaseAmount,
+                'fx_difference'=>$difference,'settlement_journal_entry_id'=>$journal->id,'settled_at'=>now(),
+            ]);
+        });
+
+        return back()->with('status','Customer advance allocated to the invoice with a separate FX settlement journal.');
+    }
+
+    public function reverse(Request $request, int $receipt)
+    {
+        CompanyAuthorizer::requirePermission($request, 'finance.post');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate(['reversal_reason'=>['required','string','min:8','max:500']]);
+
+        DB::transaction(function () use ($receipt,$companyId,$branchId,$request,$data) {
+            $document = CustomerReceipt::where('company_id',$companyId)
+                ->when($branchId,fn($q)=>$q->where('branch_id',$branchId))->lockForUpdate()->findOrFail($receipt);
+            abort_unless($document->status === 'posted',409,'Only posted customer receipts can be reversed.');
+            abort_if((int)$document->created_by === (int)$request->user()->id,403,'The receipt creator cannot reverse their own receipt.');
+            abort_unless($document->journal_entry_id,409,'The receipt has no posted source journal.');
+            $bankTransaction = BankTransaction::where('company_id',$companyId)->where('journal_entry_id',$document->journal_entry_id)->lockForUpdate()->firstOrFail();
+            abort_if($bankTransaction->is_reconciled,409,'The receipt is already bank-reconciled. Resolve the reconciliation before reversing it.');
+            if (CustomerRefund::where('company_id',$companyId)->where('customer_receipt_id',$document->id)->whereIn('status',['draft','posted'])->exists()) {
+                throw ValidationException::withMessages(['reversal_reason'=>'Cancel or reverse the linked customer refund before reversing this receipt.']);
+            }
+
+            $allocations = CustomerReceiptAllocation::where('customer_receipt_id',$document->id)->get();
+            $invoiceIds = $allocations->pluck('customer_invoice_id')->unique()->values();
+            if ($invoiceIds->isNotEmpty()) {
+                $otherSettlements = DB::table('customer_receipt_allocations')->join('customer_receipts','customer_receipts.id','=','customer_receipt_allocations.customer_receipt_id')
+                    ->whereIn('customer_receipt_allocations.customer_invoice_id',$invoiceIds)->where('customer_receipts.company_id',$companyId)
+                    ->where('customer_receipts.status','posted')->where('customer_receipts.id','!=',$document->id)->exists();
+                $creditsExist = CustomerCreditNote::where('company_id',$companyId)->whereIn('customer_invoice_id',$invoiceIds)->whereIn('status',['draft','posted'])->exists();
+                if ($otherSettlements || $creditsExist) {
+                    throw ValidationException::withMessages(['reversal_reason'=>'This receipt has downstream invoice activity. Reverse or resolve later settlements and credit notes first.']);
+                }
+            }
+
+            $journalIds = collect([$document->journal_entry_id])
+                ->merge($allocations->pluck('settlement_journal_entry_id')->filter())
+                ->unique()->values();
+            $sourceLines = DB::table('journal_lines')->join('journal_entries','journal_entries.id','=','journal_lines.journal_entry_id')
+                ->whereIn('journal_lines.journal_entry_id',$journalIds)->where('journal_entries.company_id',$companyId)
+                ->select('journal_lines.account_id',DB::raw('SUM(journal_lines.debit) as debit_total'),DB::raw('SUM(journal_lines.credit) as credit_total'))
+                ->groupBy('journal_lines.account_id')->get();
+            abort_if($sourceLines->isEmpty(),409,'No source journal lines were found to reverse.');
+            $reversal = JournalEntry::create([
+                'company_id'=>$companyId,'branch_id'=>$document->branch_id,
+                'journal_number'=>'JV-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                'journal_date'=>now()->toDateString(),'source'=>'customer_receipt_reversal','status'=>'posted',
+                'description'=>'Reversal of customer receipt '.$document->receipt_number.' · '.$data['reversal_reason'],
+                'created_by'=>$document->created_by,'posted_by'=>$request->user()->id,'posted_at'=>now(),
+            ]);
+            foreach ($sourceLines as $line) {
+                $debit=(float)$line->credit_total;
+                $credit=(float)$line->debit_total;
+                if (round($debit,2)===0.0 && round($credit,2)===0.0) continue;
+                JournalLine::create(['journal_entry_id'=>$reversal->id,'account_id'=>$line->account_id,
+                    'description'=>'Reversal · '.$document->receipt_number,'debit'=>$debit,'credit'=>$credit]);
+            }
+            BankTransaction::create([
+                'company_id'=>$companyId,'branch_id'=>$document->branch_id,'bank_account_id'=>$bankTransaction->bank_account_id,
+                'journal_entry_id'=>$reversal->id,'transaction_date'=>now()->toDateString(),
+                'reference'=>'REV-'.$document->receipt_number,'description'=>'Reversal of receipt '.$document->receipt_number,
+                'direction'=>'out','amount'=>$document->amount,'is_reconciled'=>false,'created_by'=>$request->user()->id,
+            ]);
+            $document->update(['status'=>'reversed','reversal_journal_entry_id'=>$reversal->id,
+                'reversed_by'=>$request->user()->id,'reversed_at'=>now(),'reversal_reason'=>$data['reversal_reason']]);
+        });
+
+        return back()->with('status','Customer receipt and its advance-allocation journals were reversed with a linked bank outflow.');
+    }
+
 }
