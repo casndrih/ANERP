@@ -98,11 +98,10 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
             ->assertViewHas('transfers', fn ($items) => $items->count() === 1)
             ->assertSee($transfer->transfer_number);
 
-        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
-            ->get(route('inventory.transfers.reconciliation.export', ['status' => 'pending_dispatch']))
-            ->assertOk()
-            ->assertOk();
-        $this->assertStringContainsString($transfer->transfer_number, $this->app['response']->streamedContent());
+        $csvResponse = $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->get(route('inventory.transfers.reconciliation.export', ['status' => 'pending_dispatch']));
+        $csvResponse->assertOk();
+        $this->assertStringContainsString($transfer->transfer_number, $csvResponse->streamedContent());
 
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->get(route('inventory.transfers.reconciliation', ['status' => 'not-a-status']))
