@@ -116,3 +116,12 @@ This is an implementation candidate, not a production certification. It must pas
 - Automated coverage verifies put-away cannot allocate more than physical unallocated stock, company-wide barcode uniqueness, required bin barcode, invalid-bin rejection, bin stock enforcement, scan audit retention and dispatch reconciliation.
 
 Operational boundaries: inter-bin transfer workflows, directed replenishment/wave picking, cycle-count-by-bin, quarantine release/disposal, GTIN aliases and barcode label/PDF printing remain follow-up work. Existing stock that has not been put away is intentionally not selectable from a configured-bin dispatch workflow until allocated to a pick/reserve bin.
+
+
+### Inter-bin transfers
+
+- Inventory managers can transfer tracked stock between active bins in the same warehouse using the bin management screen.
+- Each transfer writes paired `transfer_out` and `transfer_in` movements in one database transaction. The source balance is locked and validated before either movement is recorded.
+- Transfers cannot cross warehouse boundaries; use the existing warehouse stock-transfer workflow for that. Quarantine bins are excluded from ordinary transfers and require a dedicated controlled disposition/release workflow.
+- Inter-bin transfers do not change warehouse on-hand, inventory valuation or general-ledger balances. Bin balances are derived from the movement ledger.
+- Automated coverage verifies source and destination balances, unchanged warehouse stock and rejection of transfers exceeding the source bin balance.
