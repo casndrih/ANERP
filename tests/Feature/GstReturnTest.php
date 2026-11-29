@@ -76,7 +76,6 @@ final class GstReturnTest extends TestCase
         $company->forceFill(['gst_registered' => true])->save();
         $customer = Customer::create(['company_id' => $company->id, 'code' => 'GST-RET-CUST', 'name' => 'GST return customer', 'is_active' => true]);
         $ar = Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'AR', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
-        Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'Accounts receivable', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
         $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
         $output = Account::create(['company_id' => $company->id, 'account_code' => '2100', 'name' => 'GST output', 'account_type' => 'liability', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
         CustomerInvoice::create([
@@ -169,6 +168,7 @@ final class GstReturnTest extends TestCase
     public function test_section65a_certificate_requires_independent_verification_and_invoice_gst_cap(): void
     {
         [$company, $preparer, $approver, $branch] = $this->fixture(true);
+        Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'Accounts receivable', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
         $customer = Customer::create(['company_id' => $company->id, 'code' => 'S65A-CUST', 'name' => 'Withholding customer', 'is_active' => true]);
         $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
         $invoice = CustomerInvoice::create([
@@ -195,7 +195,7 @@ final class GstReturnTest extends TestCase
         self::assertEquals(6.00, (float) DB::table('journal_lines')->where('journal_entry_id', $certificate->journal_entry_id)->where('debit', '>', 0)->value('debit'));
         self::assertEquals(6.00, (float) DB::table('journal_lines')->where('journal_entry_id', $certificate->journal_entry_id)->where('credit', '>', 0)->value('credit'));
         $this->actingAs($approver)->withSession($this->testSession($company, $approver))
-            ->get(route('finance.customer-statements.download', $customer->id))
+            ->get(route('finance.customers.statement', $customer->id))
             ->assertOk()->assertSee('S65A-001')->assertSee('GST withholding (Section 65A)');
         $payload['certificate_number'] = 'S65A-002';
         $payload['withheld_amount'] = '5.00';
