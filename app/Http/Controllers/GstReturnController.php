@@ -32,8 +32,6 @@ class GstReturnController extends Controller
         $data = $request->validate([
             'period_from' => ['required', 'date'], 'period_to' => ['required', 'date', 'after_or_equal:period_from'],
             'frequency' => ['required', 'in:monthly'],
-            'section65a_credit' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
-            'section65a_reference' => ['nullable', 'string', 'max:120'],
             'deferred_import_liability' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
             'exempt_input_adjustment' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
             'private_use_input_adjustment' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
@@ -61,7 +59,7 @@ class GstReturnController extends Controller
             $deferredImport = round((float) ($data['deferred_import_liability'] ?? 0), 2);
             $exemptAdjustment = round((float) ($data['exempt_input_adjustment'] ?? 0), 2);
             $privateAdjustment = round((float) ($data['private_use_input_adjustment'] ?? 0), 2);
-            $section65aCredit = round((float) ($data['section65a_credit'] ?? 0), 2);
+
             if ($deferredImport > 0) {
                 abort_unless((bool) $company->gst_deferral_approved, 422, 'G1 line 7 is restricted to companies with current IRC GST import-deferral approval.');
                 abort_unless($company->gst_deferral_effective_from && $company->gst_deferral_effective_from <= $from->toDateString()
@@ -71,9 +69,10 @@ class GstReturnController extends Controller
             if (($deferredImport + $exemptAdjustment + $privateAdjustment) > 0 && blank($data['adjustment_evidence_reference'] ?? null)) {
                 throw ValidationException::withMessages(['adjustment_evidence_reference' => 'Provide the approved deferral reference or supporting input-adjustment workpaper reference.']);
             }
-            if ($section65aCredit > 0 && blank($data['section65a_reference'] ?? null)) {
-                throw ValidationException::withMessages(['section65a_reference' => 'Record the Section 65A withholding certificate or payment evidence reference.']);
-            }
+            $section65aCertificates = DB::table('customer_gst_withholding_certificates')->where('company_id', $companyId)->where('status', 'verified')
+                ->whereBetween('withholding_date', [$from->toDateString(), $to->toDateString()])
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->orderBy('withholding_date')->get();
+            $section65aCredit = round((float) $section65aCertificates->sum('withheld_amount'), 2);
             $line13 = round($s['output'] + $deferredImport, 2);
             $line12 = round($s['input_before_adjustments'] + $deferredImport - $exemptAdjustment - $privateAdjustment, 2);
             if ($line12 < -0.01) throw ValidationException::withMessages(['exempt_input_adjustment' => 'Input credit adjustments cannot exceed GST paid on business inputs.']);
@@ -99,18 +98,29 @@ class GstReturnController extends Controller
             $summary['g1_line_14_input_credits_pgk'] = $line12;
             $summary['g1_line_15_gst_payable_refundable_pgk'] = $line15;
             $summary['section65a_credit_allowable_pgk'] = $section65aCredit;
+            $summary['section65a_certificate_evidence'] = $section65aCertificates->map(fn ($certificate) => [
+                'certificate_number' => $certificate->certificate_number,
+                'withholding_date' => $certificate->withholding_date,
+                'withheld_amount' => (float) $certificate->withheld_amount,
+                'evidence_reference' => $certificate->evidence_reference,
+                'verified_by' => (int) $certificate->verified_by,
+            ])->all();
             $summary['net_payable_pgk'] = round($s['output'] + $deferredImport - $summary['input_credits_line12_pgk'], 2);
             $summary['provincial_sales'] = $provinceSales;
             $schedule = $s['schedule'];
             $schedule['g1_manual_adjustments'] = [[
-                'number' => 'G1 L7/L9/L10/L16', 'date' => $to->toDateString(),
+                'number' => 'G1 L7/L9/L10', 'date' => $to->toDateString(),
                 'net' => $deferredImport, 'gst' => $section65aCredit,
                 'deferred_import_liability' => $deferredImport,
                 'exempt_input_adjustment' => $exemptAdjustment,
                 'private_use_input_adjustment' => $privateAdjustment,
                 'evidence_reference' => $data['adjustment_evidence_reference'] ?? null,
-                'section65a_reference' => $data['section65a_reference'] ?? null,
+                'section65a_reference' => null,
             ]];
+            $schedule['section65a_certificates'] = $section65aCertificates->map(fn ($certificate) => [
+                'number' => $certificate->certificate_number, 'date' => $certificate->withholding_date,
+                'net' => 0.0, 'gst' => (float) $certificate->withheld_amount,
+            ])->all();
             DB::table('gst_returns')->insert([
                 'company_id' => $companyId, 'branch_id' => $branchId, 'scope_key' => $branchId ? 'branch:'.$branchId : 'company',
                 'period_from' => $from->toDateString(), 'period_to' => $to->toDateString(),
@@ -119,7 +129,7 @@ class GstReturnController extends Controller
                 'deferred_import_liability' => $deferredImport, 'exempt_input_adjustment' => $exemptAdjustment,
                 'private_use_input_adjustment' => $privateAdjustment, 'adjustment_evidence_reference' => $data['adjustment_evidence_reference'] ?? null,
                 'province_schedule' => json_encode($provinceSales, JSON_THROW_ON_ERROR),
-                'section65a_reference' => $data['section65a_reference'] ?? null,
+                'section65a_reference' => null,
                 'net_payable' => $summary['net_payable_pgk'], 'net_after_section65a_credit' => $settlementBalance,
                 'ledger_output_gst' => $s['ledger_output'], 'ledger_input_gst' => $s['ledger_input'],
                 'output_difference' => $outputDifference, 'input_difference' => $inputDifference,
