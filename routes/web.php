@@ -15,6 +15,7 @@ use App\Http\Controllers\SupplierGstWithholdingController;
 use App\Http\Controllers\CustomerReceiptController;
 use App\Http\Controllers\CustomerCreditNoteController;
 use App\Http\Controllers\CustomerRefundController;
+use App\Http\Controllers\CustomerStatementController;
 use App\Http\Controllers\MfaController;
 use App\Http\Controllers\HumanResourcesController;
 use App\Http\Controllers\PayrollController;
@@ -107,6 +108,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/finance/bills/{bill}/post', [FinanceController::class, 'postSupplierBill'])->name('finance.bills.post');
     Route::post('/finance/invoices', [FinanceController::class, 'storeInvoice'])->name('finance.invoices.store');
     Route::post('/finance/invoices/{invoice}/post', [FinanceController::class, 'postInvoice'])->name('finance.invoices.post');
+    Route::get('/finance/customers/{customer}/statement.csv', [CustomerStatementController::class, 'download'])->name('finance.customers.statement');
     Route::get('/finance/payments', [SupplierPaymentController::class, 'index'])->name('finance.payments.index');
     Route::post('/finance/payments', [SupplierPaymentController::class, 'store'])->name('finance.payments.store');
     Route::post('/finance/payments/{payment}/post', [SupplierPaymentController::class, 'post'])->name('finance.payments.post');
