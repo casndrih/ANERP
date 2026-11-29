@@ -15,7 +15,8 @@ return new class extends Migration {
             $table->date('period_from'); $table->date('period_to');
             $table->string('frequency', 12); $table->date('due_date');
             $table->decimal('output_gst', 14, 2)->default(0); $table->decimal('input_gst', 14, 2)->default(0);
-            $table->decimal('section65a_remittances', 14, 2)->default(0); $table->decimal('net_payable', 14, 2)->default(0);
+            $table->decimal('section65a_credit', 14, 2)->default(0);
+            $table->string('section65a_reference', 120)->nullable(); $table->decimal('net_payable', 14, 2)->default(0);
             $table->decimal('ledger_output_gst', 14, 2)->default(0); $table->decimal('ledger_input_gst', 14, 2)->default(0);
             $table->decimal('output_difference', 14, 2)->default(0); $table->decimal('input_difference', 14, 2)->default(0);
             $table->string('reconciliation_status', 20)->default('mismatch');
