@@ -212,7 +212,7 @@ class GstReturnController extends Controller
             'customer_credit_notes' => $this->rows(clone $credit, 'credit_note_number', 'credit_note_date'),
             'supplier_bills' => $this->rows(clone $bills, 'bill_number', 'bill_date'),
             'supplier_credit_notes' => $this->rows((clone $scn)->select('supplier_credit_notes.*'), 'credit_note_number', 'credit_note_date'),
-            'supplier_stock_returns' => $this->rows((clone $stockReturns)->select('supplier_stock_returns.*'), 'return_number', 'return_date'),
+            'supplier_stock_returns' => $this->rows((clone $stockReturns)->select('supplier_stock_returns.*'), 'credit_note_number', 'return_date'),
         ];
         return [
             'output' => $output, 'input' => round($inputBeforeAdjustments, 2),
