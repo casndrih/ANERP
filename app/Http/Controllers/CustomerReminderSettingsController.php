@@ -19,7 +19,7 @@ class CustomerReminderSettingsController extends Controller
         ]);
 
         $account = Customer::query()->where('company_id', $companyId)
-            ->when($branchId, fn ($query) => $query->whereHas('invoices', fn ($invoices) => $invoices->where('branch_id', $branchId)))
+            ->when($branchId, fn ($query) => $query->whereExists(fn ($invoices) => $invoices->selectRaw('1')->from('customer_invoices')->whereColumn('customer_invoices.customer_id', 'customers.id')->where('customer_invoices.branch_id', $branchId)))
             ->findOrFail($customer);
 
         abort_if((bool) $data['statement_reminders_enabled'] && blank($account->email), 422,
