@@ -81,30 +81,72 @@ class StockMovementController extends Controller {
         $companyId=CompanyAuthorizer::activeCompanyId($request);
         $branchId=CompanyAuthorizer::activeBranchId($request);
         $data=$request->validate([
-            'from_warehouse_id'=>['required','integer',Rule::exists('warehouses','id')->where(fn($q)=>$q->where('company_id',$companyId)->when($branchId,fn($w)=>$w->where('branch_id',$branchId)))],
-            'to_warehouse_id'=>['required','different:from_warehouse_id','integer',Rule::exists('warehouses','id')->where(fn($q)=>$q->where('company_id',$companyId)->when($branchId,fn($w)=>$w->where('branch_id',$branchId)))],
-            'product_id'=>['required','integer',Rule::exists('products','id')->where('company_id',$companyId)],
+            'from_warehouse_id'=>['required','integer',Rule::exists('warehouses','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('is_active',true)->when($branchId,fn($w)=>$w->where('branch_id',$branchId)))],
+            'to_warehouse_id'=>['required','different:from_warehouse_id','integer',Rule::exists('warehouses','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('is_active',true)->when($branchId,fn($w)=>$w->where('branch_id',$branchId)))],
+            'product_id'=>['required','integer',Rule::exists('products','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('is_active',true))],
             'quantity'=>['required','numeric','gt:0'],
             'unit_cost'=>['required','numeric','min:0'],
             'notes'=>['nullable','string','max:500'],
         ]);
-        DB::transaction(function() use($data,$companyId,$request) {
-            $product=Product::where('company_id',$companyId)->whereKey($data['product_id'])->lockForUpdate()->firstOrFail();
-            if(!$product->track_stock) throw ValidationException::withMessages(['product_id'=>'Stock tracking is disabled for this product.']);
-            $available=InventoryLedger::onHand($companyId,(int)$data['from_warehouse_id'],(int)$product->id);
-            if((float)$data['quantity']>$available) throw ValidationException::withMessages(['quantity'=>"Insufficient stock. Available: {$available}."]);
-            $transfer=StockTransfer::create([
-                'company_id'=>$companyId,
-                'transfer_number'=>'TRF-'.now()->format('ymd').'-'.strtoupper(bin2hex(random_bytes(3))),
-                'from_warehouse_id'=>$data['from_warehouse_id'],
-                'to_warehouse_id'=>$data['to_warehouse_id'],
-                'status'=>'posted',
-                'notes'=>$data['notes']??null,
-                'created_by'=>$request->user()->id,
-            ]);
-            InventoryLedger::record($companyId,(int)$data['from_warehouse_id'],(int)$product->id,'transfer_out',(float)$data['quantity'],(float)$data['unit_cost'],$request->user()->id,'stock_transfer',$transfer->id,$transfer->notes);
-            InventoryLedger::record($companyId,(int)$data['to_warehouse_id'],(int)$product->id,'transfer_in',(float)$data['quantity'],(float)$data['unit_cost'],$request->user()->id,'stock_transfer',$transfer->id,$transfer->notes);
+        $transfer = StockTransfer::create([
+            'company_id'=>$companyId,
+            'transfer_number'=>'TRF-'.now()->format('ymd').'-'.strtoupper(bin2hex(random_bytes(3))),
+            'from_warehouse_id'=>$data['from_warehouse_id'],
+            'to_warehouse_id'=>$data['to_warehouse_id'],
+            'product_id'=>$data['product_id'],
+            'quantity'=>$data['quantity'],
+            'unit_cost'=>$data['unit_cost'],
+            'status'=>'pending_dispatch',
+            'notes'=>$data['notes']??null,
+            'created_by'=>$request->user()->id,
+        ]);
+        return back()->with('status',"Transfer {$transfer->transfer_number} created. Dispatch requires a separate operator.");
+    }
+
+    public function dispatchTransfer(Request $request, StockTransfer $transfer) {
+        CompanyAuthorizer::requirePermission($request,'inventory.transfer');
+        $companyId=CompanyAuthorizer::activeCompanyId($request);
+        abort_unless((int)$transfer->company_id===$companyId,404);
+        DB::transaction(function() use($request,$transfer,$companyId) {
+            $locked=StockTransfer::where('company_id',$companyId)->lockForUpdate()->findOrFail($transfer->id);
+            if($locked->status!=='pending_dispatch') throw ValidationException::withMessages(['transfer'=>'Only pending transfers can be dispatched.']);
+            if((int)$locked->created_by===(int)$request->user()->id) throw ValidationException::withMessages(['transfer'=>'The transfer creator cannot dispatch their own transfer.']);
+            $product=Product::where('company_id',$companyId)->whereKey($locked->product_id)->lockForUpdate()->firstOrFail();
+            if(!$product->track_stock) throw ValidationException::withMessages(['transfer'=>'Stock tracking is disabled for this product.']);
+            $available=InventoryLedger::onHand($companyId,(int)$locked->from_warehouse_id,(int)$product->id);
+            if((float)$locked->quantity>$available) throw ValidationException::withMessages(['transfer'=>"Insufficient source stock. Available: {$available}."]);
+            InventoryLedger::record($companyId,(int)$locked->from_warehouse_id,(int)$product->id,'transfer_out',(float)$locked->quantity,(float)$locked->unit_cost,$request->user()->id,'stock_transfer',$locked->id,$locked->notes);
+            $locked->forceFill(['status'=>'in_transit','dispatched_at'=>now(),'dispatched_by'=>$request->user()->id])->save();
         });
-        return back()->with('status','Warehouse transfer posted.');
+        return back()->with('status','Transfer dispatched. Quantity is now in transit pending destination confirmation.');
+    }
+
+    public function receiveTransfer(Request $request, StockTransfer $transfer) {
+        CompanyAuthorizer::requirePermission($request,'inventory.transfer');
+        $companyId=CompanyAuthorizer::activeCompanyId($request);
+        abort_unless((int)$transfer->company_id===$companyId,404);
+        $data=$request->validate([
+            'received_quantity'=>['required','numeric','min:0'],
+            'discrepancy_notes'=>['nullable','string','max:1000'],
+        ]);
+        DB::transaction(function() use($request,$transfer,$companyId,$data) {
+            $locked=StockTransfer::where('company_id',$companyId)->lockForUpdate()->findOrFail($transfer->id);
+            if($locked->status!=='in_transit') throw ValidationException::withMessages(['transfer'=>'Only in-transit transfers can be received.']);
+            if((int)$locked->created_by===(int)$request->user()->id || (int)$locked->dispatched_by===(int)$request->user()->id) throw ValidationException::withMessages(['transfer'=>'The creator and dispatch operator cannot confirm receipt.']);
+            if((float)$data['received_quantity']>(float)$locked->quantity) throw ValidationException::withMessages(['received_quantity'=>'Received quantity cannot exceed dispatched quantity.']);
+            $received=(float)$data['received_quantity'];
+            $expected=(float)$locked->quantity;
+            $hasDiscrepancy=abs($expected-$received)>0.0005;
+            if($hasDiscrepancy && trim((string)($data['discrepancy_notes']??''))==='') throw ValidationException::withMessages(['discrepancy_notes'=>'Explain any shortage or discrepancy before confirming receipt.']);
+            if($received>0) InventoryLedger::record($companyId,(int)$locked->to_warehouse_id,(int)$locked->product_id,'transfer_in',$received,(float)$locked->unit_cost,$request->user()->id,'stock_transfer',$locked->id,$data['discrepancy_notes']??$locked->notes);
+            $locked->forceFill([
+                'received_quantity'=>$received,
+                'status'=>$hasDiscrepancy?'received_with_discrepancy':'received',
+                'received_at'=>now(),
+                'received_by'=>$request->user()->id,
+                'discrepancy_notes'=>$hasDiscrepancy?$data['discrepancy_notes']:null,
+            ])->save();
+        });
+        return back()->with('status','Transfer receipt confirmed and destination stock posted.');
     }
 }

@@ -93,6 +93,8 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/inventory/movements', [StockMovementController::class, 'store'])->name('inventory.movements.store');
     Route::post('/inventory/costing', [StockMovementController::class, 'updateValuationMethod'])->name('inventory.costing.update');
     Route::post('/inventory/transfers', [StockMovementController::class, 'transfer'])->name('inventory.movements.transfer');
+    Route::post('/inventory/transfers/{transfer}/dispatch', [StockMovementController::class, 'dispatchTransfer'])->name('inventory.transfers.dispatch');
+    Route::post('/inventory/transfers/{transfer}/receive', [StockMovementController::class, 'receiveTransfer'])->name('inventory.transfers.receive');
     Route::get('/procurement/suppliers', [SupplierController::class, 'index'])->name('procurement.suppliers.index');
     Route::post('/procurement/suppliers', [SupplierController::class, 'store'])->name('procurement.suppliers.store');
     Route::get('/procurement/orders', [PurchaseOrderController::class, 'index'])->name('procurement.orders.index');
