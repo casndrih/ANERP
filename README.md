@@ -53,4 +53,4 @@ The script exports OVF files, packages them into an OVA, validates the archive a
 - Preserve and securely back up the application key and database credentials.
 - Run migrations through the controlled release process, not by editing the production database manually.
 
-See [ESXi deployment](docs/ESXI_DEPLOYMENT.md), [PNG localisation](docs/PNG_LOCALISATION.md), [security baseline](docs/SECURITY_BASELINE.md), and [roadmap](docs/ROADMAP.md).
+See [Phase 1 acceptance register](docs/PHASE_1_ACCEPTANCE.md), [ESXi deployment](docs/ESXI_DEPLOYMENT.md), [PNG localisation](docs/PNG_LOCALISATION.md), [security baseline](docs/SECURITY_BASELINE.md), and [roadmap](docs/ROADMAP.md).
