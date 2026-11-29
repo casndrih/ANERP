@@ -89,6 +89,11 @@ class WarehouseReplenishmentController extends Controller
         CompanyAuthorizer::requirePermission($request, 'procurement.create');
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
+        // Ignore untouched recommendation rows; the form includes product IDs for every row.
+        $selectedLines = collect($request->input('lines', []))->filter(function ($line) {
+            return is_array($line) && isset($line['quantity']) && is_numeric($line['quantity']) && (float) $line['quantity'] > 0;
+        })->all();
+        $request->merge(['lines' => $selectedLines]);
         $data = $request->validate([
             'warehouse_id' => ['required', 'integer', Rule::exists('warehouses', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->when($branchId, fn ($w) => $w->where('branch_id', $branchId)) )],
             'supplier_id' => ['required', 'integer', Rule::exists('suppliers', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true))],
@@ -121,7 +126,10 @@ class WarehouseReplenishmentController extends Controller
                     ->where('purchase_orders.company_id', $companyId)->where('purchase_orders.warehouse_id', $warehouse->id)
                     ->where('purchase_order_lines.product_id', $product->id)->whereIn('purchase_orders.status', ['submitted', 'approved', 'partially_received'])
                     ->selectRaw('COALESCE(SUM(GREATEST(quantity_ordered - quantity_received, 0)), 0) as outstanding')->value('outstanding');
-                $suggested = max(0, round((float) $level->maximum_stock - ($onHand - $reserved + $incoming), 3));
+                $projected = round($onHand - $reserved + $incoming, 3);
+                $suggested = $projected <= (float) $level->reorder_point
+                    ? max(0, round((float) $level->maximum_stock - $projected, 3))
+                    : 0;
                 if ((float) $line['quantity'] > $suggested + 0.0005) {
                     throw ValidationException::withMessages(['lines' => "Requested quantity for {$product->sku} exceeds the current replenishment suggestion ({$suggested}). Refresh the plan."]);
                 }
