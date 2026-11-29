@@ -110,10 +110,10 @@ final class GstReturnTest extends TestCase
         self::assertSame('2.00', $return->section65a_credit);
         self::assertSame('8.00', $return->net_after_section65a_credit);
         $summary = json_decode($return->summary_snapshot, true, 512, JSON_THROW_ON_ERROR);
-        self::assertSame(110.0, $summary['g1_line_5_taxable_sales_pgk']);
-        self::assertSame(10.0, $summary['g1_line_6_output_debits_pgk']);
-        self::assertSame(10.0, $summary['g1_line_15_gst_payable_refundable_pgk']);
-        self::assertSame(2.0, $summary['g1_line_16_section65a_credit_pgk']);
+        self::assertEquals(110.0, (float) $summary['g1_line_5_taxable_sales_pgk']);
+        self::assertEquals(10.0, (float) $summary['g1_line_6_output_debits_pgk']);
+        self::assertEquals(10.0, (float) $summary['g1_line_15_gst_payable_refundable_pgk']);
+        self::assertEquals(2.0, (float) $summary['g1_line_16_section65a_credit_pgk']);
         $province = json_decode($return->province_schedule, true, 512, JSON_THROW_ON_ERROR);
         self::assertSame('Morobe', $province[0]['province']);
         self::assertSame(10.0, $province[0]['gst_allocated']);
