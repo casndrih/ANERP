@@ -19,11 +19,11 @@ The bootstrap script is repeatable: it preserves an existing `.env` and existing
 
 ## Upgrade and rollback preparation
 
-Use `deploy/upgrade.sh` for reviewed application upgrades. It creates a PostgreSQL custom-format dump, a compressed copy of the persistent storage volume and a restricted-permission `.env` copy before enabling maintenance mode, rebuilding app/web images and applying migrations. Retain these backups off-host. A failed migration does not automatically restore the database: follow the backup/restore runbook and restore into a verified recovery target before reopening production traffic. CI exercises the upgrade path on a disposable clean installation; it is not a production rollback drill.
+Use `deploy/upgrade.sh` for reviewed application upgrades. It creates a PostgreSQL custom-format dump, a compressed copy of the persistent storage volume and a restricted-permission `.env` copy before enabling maintenance mode, rebuilding app/web images and applying migrations. Retain these backups off-host. A failed migration does not automatically restore the database: follow the backup/restore runbook and restore into a verified recovery target before reopening production traffic. CI exercises a fresh install, a second idempotent bootstrap (APP_KEY and database password must remain unchanged), an upgrade, PostgreSQL custom-dump readability, storage archive integrity and `.env` file permissions. A fault-injection test also forces a migration failure and verifies that the pre-upgrade backups remain present and Laravel maintenance mode is cleared. This proves service recovery after a failed upgrade; it does not automatically reverse a partially applied database migration or prove that a database restore is correct. A production rollback/restore drill remains a release gate.
 
 ## OVA export and import verification
 
-The repository supplies `deploy/export-esxi-ova.sh`, which uses VMware govmomi `govc` to export a powered-off, validated VM as OVF files, packages the descriptor and disks into an OVA, validates the tar archive and writes a SHA-256 checksum.
+The repository supplies `deploy/export-esxi-ova.sh`, which uses VMware govmomi `govc` to export a powered-off, validated VM as OVF files, packages the descriptor and disks into an OVA, validates the tar archive and writes a SHA-256 checksum. CI runs shell syntax checks and a mock-`govc` packaging test that verifies the OVA archive and checksum. That test validates packaging logic only; it does not emulate VMware hardware compatibility, VM export fidelity or a real ESXi import.
 
 Required environment variables: `GOVC_URL`, `GOVC_USERNAME`, `GOVC_PASSWORD` and `ANERP_ESXI_VM`. Run the script from an authorized machine with network access to ESXi/vCenter and the `govc` binary installed. The account needs permission to inspect and export the selected VM. Use a dedicated least-privilege account and a secure secret manager; do not put passwords in repository files, command-line arguments or CI logs.
 
@@ -35,7 +35,7 @@ After export, import the OVA into a separate non-production inventory. Verify:
 - Backup, restore, and recovery of `.env` and APP_KEY.
 - Resource utilization under representative test load.
 
-Do not claim an OVA build/import is complete until these steps have been executed and the artifact/checksum plus import test evidence have been recorded. No host credentials or target ISO/image were supplied for this repository work, so a real ESXi export/import cannot be executed from CI alone.
+Do not claim an OVA build/import is complete until these steps have been executed and the artifact/checksum plus import test evidence have been recorded. No host credentials or target ESXi/vCenter access were supplied for this repository work, so a real ESXi export/import cannot be executed from CI alone. The 128 GB host's 16-vCPU/48-GB/1-TB profile is a documented starting point, not a validated final sizing. Phase 1 cannot be signed off until the target-host import, persistence, backup/restore, rollback and representative-load drills are completed and their evidence is recorded.
 
 ## Production hardening gates
 
