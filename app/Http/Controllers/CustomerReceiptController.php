@@ -10,6 +10,7 @@ use App\Models\CustomerCreditNote;
 use App\Models\CustomerInvoice;
 use App\Models\CustomerReceipt;
 use App\Models\CustomerReceiptAllocation;
+use App\Models\CustomerRefund;
 use App\Models\JournalEntry;
 use App\Models\JournalLine;
 use App\Support\CompanyAuthorizer;
