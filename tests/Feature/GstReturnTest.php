@@ -116,7 +116,7 @@ final class GstReturnTest extends TestCase
         self::assertEquals(2.0, (float) $summary['g1_line_16_section65a_credit_pgk']);
         $province = json_decode($return->province_schedule, true, 512, JSON_THROW_ON_ERROR);
         self::assertSame('Morobe', $province[0]['province']);
-        self::assertSame(10.0, $province[0]['gst_allocated']);
+        self::assertEquals(10.0, (float) $province[0]['gst_allocated']);
     }
 
     public function test_g1_provincial_sales_must_reconcile_to_taxable_sales(): void
