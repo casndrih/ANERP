@@ -61,6 +61,7 @@ class GstReturnController extends Controller
             $deferredImport = round((float) ($data['deferred_import_liability'] ?? 0), 2);
             $exemptAdjustment = round((float) ($data['exempt_input_adjustment'] ?? 0), 2);
             $privateAdjustment = round((float) ($data['private_use_input_adjustment'] ?? 0), 2);
+            $section65aCredit = round((float) ($data['section65a_credit'] ?? 0), 2);
             if (($deferredImport + $exemptAdjustment + $privateAdjustment) > 0 && blank($data['adjustment_evidence_reference'] ?? null)) {
                 throw ValidationException::withMessages(['adjustment_evidence_reference' => 'Provide the approved deferral reference or supporting input-adjustment workpaper reference.']);
             }
@@ -75,10 +76,6 @@ class GstReturnController extends Controller
             $inputDifference = round($s['ledger_input'] - $line12, 2);
             $reconciliationStatus = abs($outputDifference) <= .01 && abs($inputDifference) <= .01 ? 'reconciled' : 'mismatch';
             $provinceSales = $this->buildProvinceSchedule($data['province_sales'] ?? [], $s['summary']['taxable_sales_pgk'], $line15);
-            $section65aCredit = round((float) ($data['section65a_credit'] ?? 0), 2);
-            if ($section65aCredit > 0 && blank($data['section65a_reference'] ?? null)) {
-                throw ValidationException::withMessages(['section65a_reference' => 'Record the supporting IRC withholding certificate or reference for a Section 65A credit.']);
-            }
             $summary = $s['summary'];
             $summary['deferred_import_liability_pgk'] = $deferredImport;
             $summary['input_gst_before_adjustments_pgk'] = $s['input_before_adjustments'];
