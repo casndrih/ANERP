@@ -1,11 +1,11 @@
-# ANERP phase completion audit — 28 November 2026
+# ANERP phase completion audit — 29 November 2026
 
 This is the working completion register for Phases 1–10. A green workflow proves only the code and checks exercised by that workflow; it does not prove every phase requirement is complete. A phase is complete only when its documented scope is implemented, migrations pass on a clean PostgreSQL database, feature/security/tenant tests pass, operational evidence exists where applicable, and the phase pull request is reviewed and merged.
 
 ## Repository state at audit time
 - Repository: `casndrih/ANERP`
 - Default branch: `main` (`cbd3dc5` at the time of this audit).
-- Ten feature branches exist. Pull requests #1–#9 are open; PR #9 is Phase 10 and targets Phase 9. Phase 10 credit-control work is being added to its branch.
+- Ten feature branches exist. Pull requests #1–#10 are open; PR #10 brings Phase 1 into main, PR #1 (Phase 2) targets Phase 1, and PR #9 (Phase 10) targets Phase 9. The Phase 9/10 PR currently has a GitHub mergeability conflict and must be reconciled before merge.
 - Phase 2 branch head `dd04175`: CI and container build passed.
 - Phase 3 branch head `33422fe`: CI and container build passed.
 - Phase 4 branch head `fe44b1b`: CI and container build passed.
@@ -14,16 +14,16 @@ This is the working completion register for Phases 1–10. A green workflow prov
 - Phase 7 branch head `c3657f8`: CI, container build and security checks passed.
 - Phase 8 branch head `8854f38`: CI, container build and security checks passed.
 - Phase 9 latest tested commit `7c62480`: CI 79 tests / 353 assertions passed, security checks passed, container build passed.
-- Phase 10 item-level sales-return implementation commit `41ae178`: CI 100 tests / 555 assertions passed, including three sales-return feature tests; the matching container build passed. The docs-only branch head `4dbf153` also passed CI and container build.
-- Phase 1 PR #10 targets `main`; PR #1 (Phase 2) targets Phase 1. Phase 2 was synchronized with Phase 1 through merge commit `6179073` so the PR chain is no longer diverged. Phase 1 branch head `0cb0c39` passed two complete foundation workflows: clean Compose install, fresh migrations, backup-first upgrade, HTTP `/up` health and mocked OVF-to-OVA packaging. Real ESXi export/import, production restore and rollback drills remain unverified without the target host.
+- Phase 10 customer credit controls and initial item-level sales-return implementation passed earlier CI. A follow-up fix now aggregates multiple split-fulfilment stock issue movements when restoring resellable returns and records all contributing issue IDs. This latest change is awaiting exact-head CI and container-build verification.
+- Phase 1 PR #10 targets `main`; PR #1 (Phase 2) targets Phase 1. Phase 2 was synchronized with Phase 1 through merge commit `6179073`. Phase 1 now adds bootstrap idempotency checks, PostgreSQL dump/storage archive validation, restricted backup-permission checks and a fault-injected failed-upgrade recovery test. These expanded checks are running on the latest Phase 1 head. Real ESXi export/import, physical persistence, production restore, database rollback and workload sizing remain unverified without the target host.
 - Older failed runs on earlier Phase 9/10 commits are historical and are not the latest branch results.
 
 ## Phase-by-phase outstanding register
 
 ### Phase 1 — Foundation
-**Delivered:** Laravel application foundation, PNG defaults, multi-stage PHP-FPM/Nginx images, Docker Compose health dependencies, secure first-install bootstrap, backup-first upgrade (PostgreSQL, storage and .env), OVA packaging/checksum script, 128 GB ESXi VM profile and automated clean-install/migration/upgrade/HTTP/OVA-packaging checks. Phase 1 head `0cb0c39` passed the full foundation workflow twice.
+**Delivered:** Laravel application foundation, PNG defaults, multi-stage PHP-FPM/Nginx images, Docker Compose health dependencies, secure first-install bootstrap, backup-first upgrade (PostgreSQL, storage and .env), OVA packaging/checksum script, 128 GB ESXi VM profile and CI for clean install, bootstrap idempotency, migration status, backup artifact integrity, failed-upgrade maintenance recovery and mocked OVA packaging.
 
-**Still required:** real OVA export from the target ESXi/vCenter, import/boot/network/persistence verification on that host, witnessed database/storage restore and rollback drill, workload-based CPU/storage sizing and production HTTPS/firewall validation. No production appliance is certified.
+**Still required:** latest expanded Phase 1 workflow result; real OVA export from target ESXi/vCenter; import/boot/network/persistence verification on that host; witnessed database/storage restore and actual database rollback drill; workload-based CPU/storage sizing; production HTTPS/firewall validation. No production appliance is certified.
 
 ### Phase 2 — Authentication and company tenancy
 **Delivered across Phase 2 and later hardening:** session authentication, company membership selection, invitation/role administration, MFA for privileged roles, permission checks, audit events and multiple tenant/branch isolation tests.
