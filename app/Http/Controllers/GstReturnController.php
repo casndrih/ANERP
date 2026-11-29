@@ -189,9 +189,9 @@ class GstReturnController extends Controller
         $sales = DB::table('customer_invoices')->where('company_id', $companyId)->where('status', 'posted')
             ->whereIn('gst_treatment', ['standard', 'zero_rated', 'exempt'])->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->whereBetween('invoice_date', [$from->toDateString(), $to->toDateString()]);
-        $debit = DB::table('customer_debit_notes')->where('company_id', $companyId)->where('status', 'posted')
+        $debit = DB::table('customer_debit_notes')->where('company_id', $companyId)->where('status', 'posted')->whereIn('gst_treatment', ['standard', 'zero_rated', 'exempt'])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('debit_note_date', [$from->toDateString(), $to->toDateString()]);
-        $credit = DB::table('customer_credit_notes')->where('company_id', $companyId)->where('status', 'posted')
+        $credit = DB::table('customer_credit_notes')->where('company_id', $companyId)->where('status', 'posted')->whereIn('gst_treatment', ['standard', 'zero_rated', 'exempt'])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('credit_note_date', [$from->toDateString(), $to->toDateString()]);
 
         // IRC G1 is invoice-basis: line 1 includes GST, and line 6 is line 5 divided by eleven.
