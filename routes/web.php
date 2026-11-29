@@ -6,6 +6,7 @@ use App\Http\Controllers\CompanyAdministrationController;
 use App\Http\Controllers\CompanyInvitationController;
 use App\Http\Controllers\FinanceController;
 use App\Http\Controllers\SalesOrderController;
+use App\Http\Controllers\CustomerPriceListController;
 use App\Http\Controllers\SalesDispatchController;
 use App\Http\Controllers\CustomerSalesReturnController;
 use App\Http\Controllers\PosSessionController;
@@ -169,6 +170,10 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/returns/{salesReturn}/post', [CustomerSalesReturnController::class, 'post'])->name('sales.returns.post');
     Route::post('/sales/returns/{salesReturn}/cancel', [CustomerSalesReturnController::class, 'cancel'])->name('sales.returns.cancel');
     Route::get('/sales/orders', [SalesOrderController::class, 'index'])->name('sales.orders.index');
+    Route::get('/sales/price-lists', [CustomerPriceListController::class, 'index'])->name('sales.price-lists.index');
+    Route::post('/sales/price-lists', [CustomerPriceListController::class, 'store'])->name('sales.price-lists.store');
+    Route::post('/sales/price-lists/items', [CustomerPriceListController::class, 'setItem'])->name('sales.price-lists.items');
+    Route::post('/sales/price-lists/customers/{customer}/assign', [CustomerPriceListController::class, 'assign'])->name('sales.price-lists.assign');
     Route::post('/sales/orders', [SalesOrderController::class, 'store'])->name('sales.orders.store');
     Route::post('/sales/orders/{order}/approve', [SalesOrderController::class, 'approve'])->name('sales.orders.approve');
     Route::post('/sales/orders/{order}/fulfill', [SalesOrderController::class, 'fulfill'])->name('sales.orders.fulfill');

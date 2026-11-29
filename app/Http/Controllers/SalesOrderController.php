@@ -56,6 +56,7 @@ class SalesOrderController extends Controller
             'lines.*.product_id' => ['required', 'integer', 'distinct', Rule::exists('products', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->where('track_stock', true))],
             'lines.*.quantity' => ['required', 'numeric', 'gt:0'],
             'lines.*.unit_price' => ['required', 'numeric', 'min:0'],
+            'lines.*.discount_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
         ]);
 
         $branchId = CompanyAuthorizer::activeBranchId($request);
@@ -79,22 +80,26 @@ class SalesOrderController extends Controller
             $gstTotal = 0.0;
             $grossTotal = 0.0;
             $gstRate = 0.0;
+            $customer = Customer::where('company_id',$companyId)->where('is_active',true)->findOrFail($data['customer_id']);
+            $priceList = null;
+            if ($customer->price_list_id) {
+                $priceList = DB::table('customer_price_lists')->where('company_id',$companyId)->where('id',$customer->price_list_id)->where('is_active',true)
+                    ->where(fn($q)=>$q->whereNull('starts_on')->orWhereDate('starts_on','<=',$data['order_date']))
+                    ->where(fn($q)=>$q->whereNull('ends_on')->orWhereDate('ends_on','>=',$data['order_date']))->first();
+                abort_unless($priceList,422,'Assigned customer price list is inactive or outside its effective dates.');
+            }
             foreach ($data['lines'] as $row) {
-                $product = Product::where('company_id', $companyId)->where('is_active', true)
-                    ->where('track_stock', true)->findOrFail($row['product_id']);
-                $net = round((float) $row['quantity'] * (float) $row['unit_price'], 2);
-                $tax = $calculator->domesticSupply($net, $data['gst_treatment'], (bool) $company->gst_registered);
-                $quantity = round((float) $row['quantity'], 3);
-                $gstTotal += $tax['gst_amount'];
-                $netTotal += $net;
-                $grossTotal += $tax['total'];
-                $gstRate = $tax['gst_rate'];
-                $order->lines()->create([
-                    'product_id' => $product->id, 'quantity' => $quantity,
-                    'unit_price' => round((float) $row['unit_price'], 2),
-                    'net_amount' => $net, 'gst_rate' => $tax['gst_rate'],
-                    'gst_amount' => $tax['gst_amount'], 'total_amount' => $tax['total'],
-                ]);
+                $product=Product::where('company_id',$companyId)->where('is_active',true)->where('track_stock',true)->findOrFail($row['product_id']);
+                $listPrice=(float)$product->selling_price;
+                if($priceList){$configured=DB::table('customer_price_list_items')->where('company_id',$companyId)->where('price_list_id',$priceList->id)->where('product_id',$product->id)->value('unit_price');if($configured===null)throw ValidationException::withMessages(['lines'=>"No price configured for {$product->sku} in the customer price list."]);$listPrice=(float)$configured;}
+                $submitted=round((float)$row['unit_price'],2);
+                if(abs($submitted-$listPrice)>0.005){CompanyAuthorizer::requirePermission($request,'sales.price.override');$listPrice=$submitted;}
+                $discount=round((float)($row['discount_percent']??0),2);
+                if($discount>(float)$customer->max_discount_percent+0.0001)throw ValidationException::withMessages(['lines'=>"Discount for {$product->sku} exceeds customer ceiling of {$customer->max_discount_percent}%."]);
+                $unitPrice=round($listPrice*(1-$discount/100),2);$net=round((float)$row['quantity']*$unitPrice,2);
+                $tax=$calculator->domesticSupply($net,$data['gst_treatment'],(bool)$company->gst_registered);$quantity=round((float)$row['quantity'],3);
+                $gstTotal+=$tax['gst_amount'];$netTotal+=$net;$grossTotal+=$tax['total'];$gstRate=$tax['gst_rate'];
+                $order->lines()->create(['product_id'=>$product->id,'quantity'=>$quantity,'list_price'=>$listPrice,'discount_percent'=>$discount,'unit_price'=>$unitPrice,'net_amount'=>$net,'gst_rate'=>$tax['gst_rate'],'gst_amount'=>$tax['gst_amount'],'total_amount'=>$tax['total']]);
             }
             $order->update([
                 'net_amount' => round($netTotal, 2), 'gst_rate' => $gstRate,

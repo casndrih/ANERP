@@ -247,6 +247,22 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->assertSame(1.0, $binOnHand);
     }
 
+    public function test_customer_price_list_and_discount_ceiling_are_enforced_server_side(): void
+    {
+        [$company,$branch,$warehouse,$customer,$product,$creator]=$this->fixture();
+        $list=DB::table('customer_price_lists')->insertGetId(['company_id'=>$company->id,'code'=>'WHOLESALE','name'=>'Wholesale','currency'=>'PGK','is_active'=>true,'created_at'=>now(),'updated_at'=>now()]);
+        DB::table('customer_price_list_items')->insert(['company_id'=>$company->id,'price_list_id'=>$list,'product_id'=>$product->id,'unit_price'=>80,'created_at'=>now(),'updated_at'=>now()]);
+        $customer->update(['price_list_id'=>$list,'max_discount_percent'=>5]);
+        $payload=['warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>'SO-PRICE-001','order_date'=>now()->toDateString(),'gst_treatment'=>'out_of_scope','lines'=>[['product_id'=>$product->id,'quantity'=>2,'unit_price'=>80,'discount_percent'=>5]]];
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('sales.orders.store'),$payload)->assertRedirect()->assertSessionHasNoErrors();
+        $line=DB::table('sales_order_lines')->join('sales_orders','sales_orders.id','=','sales_order_lines.sales_order_id')->where('sales_orders.order_number','SO-PRICE-001')->first();
+        $this->assertSame(80.0,(float)$line->list_price);$this->assertSame(5.0,(float)$line->discount_percent);$this->assertSame(76.0,(float)$line->unit_price);$this->assertSame(152.0,(float)$line->net_amount);
+        $payload['order_number']='SO-PRICE-002';$payload['lines'][0]['discount_percent']=5.01;
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('sales.orders.store'),$payload)->assertSessionHasErrors('lines');
+        $payload['order_number']='SO-PRICE-003';$payload['lines'][0]['unit_price']=90;
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('sales.orders.store'),$payload)->assertForbidden();
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Sales Workflow Co', 'is_active' => true, 'gst_registered' => true, 'gst_registration_number' => 'GST-CO-100']);
