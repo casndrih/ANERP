@@ -139,3 +139,13 @@ Operational boundaries: inter-bin transfer workflows, directed replenishment/wav
 ### Bin-level cycle counts
 
 Cycle counts capture expected and physical quantities for one product/bin. Variances remain pending until independently approved by a user with `inventory.adjust.approve`. Approval rechecks the bin snapshot, posts the corresponding inventory adjustment through the costing and GL pipeline, and records an append-only `cycle_count_in` or `cycle_count_out` movement. Repeated approvals are rejected; quarantine bins are excluded.
+
+### Digital proof-of-delivery evidence
+
+- A dispatched manifest can capture a receiver signature image from a mobile device camera or file picker (PNG/JPEG) and attach up to five signed dockets or delivery photographs (PDF/PNG/JPEG).
+- Upload limits are enforced server-side: signature image up to 5 MiB; each POD document up to 10 MiB; no more than five documents per manifest.
+- Evidence is stored on Laravel's private local disk, never in the public web root. The database retains company/manifest scope, evidence type, original filename, detected MIME type, byte size, uploader and upload timestamp.
+- Evidence downloads require the sales-view permission and are scoped to the active company, branch and exact dispatch manifest. Unknown or cross-manifest attachment IDs return not found.
+- Text-only receiver/POD references remain supported for backward compatibility. Signature capture is currently an uploaded image (including a camera capture), not a cryptographic digital-signature service or an in-browser drawn-signature pad.
+- Production operations must configure private storage backups, retention and malware scanning before accepting untrusted external files at scale.
+
