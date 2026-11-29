@@ -110,7 +110,7 @@ class GstReturnController extends Controller
             $schedule = $s['schedule'];
             $schedule['g1_manual_adjustments'] = [[
                 'number' => 'G1 L7/L9/L10', 'date' => $to->toDateString(),
-                'net' => $deferredImport, 'gst' => $section65aCredit,
+                'net' => $deferredImport, 'gst' => 0.0,
                 'deferred_import_liability' => $deferredImport,
                 'exempt_input_adjustment' => $exemptAdjustment,
                 'private_use_input_adjustment' => $privateAdjustment,
