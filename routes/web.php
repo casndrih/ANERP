@@ -5,6 +5,7 @@ use App\Http\Controllers\CompanySelectionController;
 use App\Http\Controllers\CompanyAdministrationController;
 use App\Http\Controllers\CompanyInvitationController;
 use App\Http\Controllers\FinanceController;
+use App\Http\Controllers\ForeignExchangeRateController;
 use App\Http\Controllers\SalesOrderController;
 use App\Http\Controllers\CustomerPriceListController;
 use App\Http\Controllers\SalesDispatchController;
@@ -111,6 +112,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/hr/leave/{leave}/decision', [HumanResourcesController::class, 'decideLeave'])->name('hr.leave.decision');
     Route::post('/hr/attendance', [HumanResourcesController::class, 'storeAttendance'])->name('hr.attendance.store');
     Route::get('/finance', [FinanceController::class, 'index'])->name('finance.index');
+    Route::get('/finance/fx-rates', [ForeignExchangeRateController::class, 'index'])->name('finance.fx-rates.index');
+    Route::post('/finance/fx-rates', [ForeignExchangeRateController::class, 'store'])->name('finance.fx-rates.store');
+    Route::post('/finance/fx-rates/{rate}/approve', [ForeignExchangeRateController::class, 'approve'])->name('finance.fx-rates.approve');
     Route::post('/finance/tax-settings', [FinanceController::class, 'storeGstSettings'])->name('finance.tax-settings');
     Route::get('/finance/gst-summary', [GstSummaryController::class, 'index'])->name('finance.gst-summary');
 

@@ -14,7 +14,7 @@ final class CompanyPermissionMap
     private const KNOWN_PERMISSIONS = [
         'inventory.view', 'inventory.manage', 'inventory.receive', 'inventory.transfer', 'inventory.adjust.approve',
         'procurement.view', 'procurement.create', 'procurement.submit', 'procurement.receive', 'procurement.approve', 'procurement.invoice.match', 'procurement.invoice.approve',
-        'finance.view', 'finance.create', 'finance.post', 'finance.reconcile',
+        'finance.view', 'finance.create', 'finance.post', 'finance.reconcile', 'finance.fx.manage', 'finance.fx.approve',
         'sales.view', 'sales.create', 'sales.approve', 'sales.fulfill', 'sales.pricing.manage', 'sales.price.override',
         'hr.view', 'hr.manage', 'company.settings.manage',
         'payroll.view', 'payroll.create', 'payroll.approve',
@@ -40,7 +40,7 @@ final class CompanyPermissionMap
         'sales_cashier' => ['sales.view', 'sales.create', 'sales.fulfill'],
         'sales_approver' => ['sales.view', 'sales.approve', 'reports.view'],
         'finance_manager' => [
-            'finance.view', 'finance.create', 'finance.post', 'finance.reconcile', 'procurement.view', 'procurement.invoice.match', 'procurement.invoice.approve',
+            'finance.view', 'finance.create', 'finance.post', 'finance.reconcile', 'finance.fx.manage', 'finance.fx.approve', 'procurement.view', 'procurement.invoice.match', 'procurement.invoice.approve',
             'reports.view', 'reports.export',
         ],
         'accountant' => [
