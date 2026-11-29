@@ -1,0 +1,20 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class SalesDispatch extends Model
+{
+    protected $guarded = [];
+
+    protected function casts(): array
+    {
+        return ['dispatched_at' => 'datetime', 'delivered_at' => 'datetime'];
+    }
+
+    public function order(): BelongsTo { return $this->belongsTo(SalesOrder::class, 'sales_order_id'); }
+    public function lines(): HasMany { return $this->hasMany(SalesDispatchLine::class); }
+}
