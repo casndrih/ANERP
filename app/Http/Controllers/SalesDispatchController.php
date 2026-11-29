@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\SalesDispatch;
 use App\Models\SalesOrder;
 use App\Support\CompanyAuthorizer;
+use App\Support\InventoryLedger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
