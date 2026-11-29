@@ -19,4 +19,5 @@ class SalesOrder extends Model
     public function warehouse(): BelongsTo { return $this->belongsTo(Warehouse::class); }
     public function lines(): HasMany { return $this->hasMany(SalesOrderLine::class); }
     public function invoice(): BelongsTo { return $this->belongsTo(CustomerInvoice::class, 'customer_invoice_id'); }
+    public function dispatches(): HasMany { return $this->hasMany(SalesDispatch::class, 'sales_order_id'); }
 }
