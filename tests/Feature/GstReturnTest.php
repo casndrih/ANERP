@@ -86,12 +86,20 @@ final class GstReturnTest extends TestCase
             'created_by' => $preparer->id, 'posted_by' => $approver->id, 'posted_at' => now(),
         ]);
         $journal = JournalEntry::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'journal_number' => 'GST-RET-JE-1', 'journal_date' => '2026-11-12', 'source' => 'customer_invoice', 'status' => 'posted', 'description' => 'GST sale', 'posted_by' => $approver->id, 'posted_at' => now()]);
+        DB::table('customer_gst_withholding_certificates')->insert([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id,
+            'customer_invoice_id' => DB::table('customer_invoices')->where('invoice_number', 'GST-RET-INV-1')->value('id'),
+            'certificate_number' => 'S65A-CERT-001', 'withholding_date' => '2026-11-20',
+            'withheld_amount' => 2, 'evidence_reference' => 'certificate-file-001.pdf',
+            'status' => 'verified', 'created_by' => $preparer->id, 'verified_by' => $approver->id,
+            'verified_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
         JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $ar->id, 'description' => 'AR', 'debit' => 110, 'credit' => 0]);
         JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $revenue->id, 'description' => 'Revenue', 'debit' => 0, 'credit' => 100]);
         JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $output->id, 'description' => 'Output GST', 'debit' => 0, 'credit' => 10]);
 
         $payload = ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30',
-            'section65a_credit' => '2.00', 'section65a_reference' => 'S65A-CERT-001', 'province_sales' => ['Morobe' => '110.00']];
+            'province_sales' => ['Morobe' => '110.00']];
         $this->actingAs($preparer)->withSession($this->session($company, $preparer))
             ->post(route('finance.gst-returns.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
         $return = DB::table('gst_returns')->first();
@@ -154,6 +162,38 @@ final class GstReturnTest extends TestCase
         self::assertSame('10.00', $return->output_gst);
         self::assertSame('10.00', $return->input_gst);
         self::assertSame('0.00', $return->net_payable);
+    }
+
+
+    public function test_section65a_certificate_requires_independent_verification_and_invoice_gst_cap(): void
+    {
+        [$company, $preparer, $approver, $branch] = $this->fixture(true);
+        $customer = Customer::create(['company_id' => $company->id, 'code' => 'S65A-CUST', 'name' => 'Withholding customer', 'is_active' => true]);
+        $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
+        $invoice = CustomerInvoice::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id, 'revenue_account_id' => $revenue->id,
+            'invoice_number' => 'S65A-INV-1', 'invoice_date' => '2026-11-12', 'due_date' => '2026-11-30',
+            'amount' => 110, 'currency' => 'PGK', 'description' => 'Withheld sale', 'status' => 'posted',
+            'gst_treatment' => 'standard', 'gst_rate' => 10, 'net_amount' => 100, 'gst_amount' => 10,
+            'created_by' => $preparer->id, 'posted_by' => $approver->id, 'posted_at' => now(),
+        ]);
+        $payload = ['customer_id' => $customer->id, 'customer_invoice_id' => $invoice->id,
+            'certificate_number' => 'S65A-001', 'withholding_date' => '2026-11-20',
+            'withheld_amount' => '6.00', 'evidence_reference' => 'irc-certificate-001.pdf'];
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->post(route('finance.gst-withholding.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
+        $certificate = DB::table('customer_gst_withholding_certificates')->where('certificate_number', 'S65A-001')->first();
+        self::assertSame('draft', $certificate->status);
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->post(route('finance.gst-withholding.verify', $certificate->id))->assertForbidden();
+        $this->actingAs($approver)->withSession($this->session($company, $approver))
+            ->post(route('finance.gst-withholding.verify', $certificate->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_gst_withholding_certificates', ['id' => $certificate->id, 'status' => 'verified']);
+        $payload['certificate_number'] = 'S65A-002';
+        $payload['withheld_amount'] = '5.00';
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->from(route('finance.gst-withholding.index'))
+            ->post(route('finance.gst-withholding.store'), $payload)->assertSessionHasErrors('withheld_amount');
     }
 
     private function fixture(bool $withBranch = false): array
