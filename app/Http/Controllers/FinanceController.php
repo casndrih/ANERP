@@ -53,6 +53,7 @@ class FinanceController extends Controller {
         $companyId=$this->company($request); $branchId=CompanyAuthorizer::activeBranchId($request); $this->seedChart($companyId);
         return view('finance.index',[
             'accounts'=>Account::where('company_id',$companyId)->where('is_active',true)->orderBy('account_code')->get(),
+            'approvedFxRates'=>DB::table('foreign_exchange_rates')->where('company_id',$companyId)->where('status','approved')->orderBy('quote_currency')->orderByDesc('effective_date')->get()->groupBy('quote_currency')->map(fn($rows)=>$rows->first())->values(),
             'branches'=>DB::table('branches')->where('company_id',$companyId)->where('is_active',true)->orderBy('name')->get(),
             'assignedBranchId'=>$branchId,
             'company'=>Company::findOrFail($companyId),
@@ -174,17 +175,35 @@ class FinanceController extends Controller {
             'invoice_date'=>'required|date','due_date'=>'nullable|date|after_or_equal:invoice_date',
             'revenue_account_id'=>['required','integer',Rule::exists('accounts','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('account_type','income'))],
             'amount'=>'required|numeric|gt:0','description'=>'required|string|max:255',
+            'currency'=>['required','string','size:3','regex:/^[A-Za-z]{3}$/'],
             'gst_treatment'=>['nullable',Rule::in(['standard','zero_rated','exempt','out_of_scope'])],
         ]);
         $company=Company::findOrFail($companyId);
-        $tax=(new PngProcurementTaxCalculator())->domesticSupply((float)$data['amount'],$data['gst_treatment'] ?? 'out_of_scope',(bool)$company->gst_registered);
+        $currency=strtoupper($data['currency']);
+        $rate=1.0; $rateId=null;
+        if ($currency !== 'PGK') {
+            $fx=DB::table('foreign_exchange_rates')->where('company_id',$companyId)
+                ->where('base_currency','PGK')->where('quote_currency',$currency)
+                ->where('status','approved')->whereDate('effective_date','<=',$data['invoice_date'])
+                ->orderByDesc('effective_date')->first();
+            if (!$fx) throw ValidationException::withMessages(['currency'=>'No independently approved exchange rate exists for this currency on the invoice date.']);
+            $rate=(float)$fx->rate; $rateId=(int)$fx->id;
+        }
+        $foreignNet=round((float)$data['amount'],2);
+        $foreignTax=(new PngProcurementTaxCalculator())->domesticSupply($foreignNet,$data['gst_treatment'] ?? 'out_of_scope',(bool)$company->gst_registered);
+        $baseNet=round($foreignTax['taxable_value']*$rate,2);
+        $baseGst=round($foreignTax['gst_amount']*$rate,2);
+        $baseTotal=round($baseNet+$baseGst,2);
         $branchId=$this->branchId($request,isset($data['branch_id'])?(int)$data['branch_id']:null);
-        CustomerInvoice::create(array_merge($data,[
-            'company_id'=>$companyId,'branch_id'=>$branchId,'currency'=>'PGK','status'=>'draft','created_by'=>$request->user()->id,
-            'amount'=>$tax['total'],'net_amount'=>$tax['taxable_value'],'gst_treatment'=>$tax['treatment'],
-            'gst_rate'=>$tax['gst_rate'],'gst_amount'=>$tax['gst_amount'],
-        ]));
-        return back()->with('status','Customer invoice saved as a draft with PNG GST calculated.');
+        CustomerInvoice::create([
+            'company_id'=>$companyId,'branch_id'=>$branchId,'customer_id'=>$data['customer_id'],
+            'invoice_number'=>$data['invoice_number'],'invoice_date'=>$data['invoice_date'],'due_date'=>$data['due_date'] ?? null,
+            'revenue_account_id'=>$data['revenue_account_id'],'description'=>$data['description'],
+            'currency'=>$currency,'currency_amount'=>$foreignNet,'exchange_rate'=>$rate,'fx_rate_id'=>$rateId,
+            'amount'=>$baseTotal,'net_amount'=>$baseNet,'gst_treatment'=>$foreignTax['treatment'],
+            'gst_rate'=>$foreignTax['gst_rate'],'gst_amount'=>$baseGst,'status'=>'draft','created_by'=>$request->user()->id,
+        ]);
+        return back()->with('status','Customer invoice saved as a draft. Foreign-currency amount and approved exchange-rate snapshot are retained; ledger and GST values are recorded in PGK.');
     }
 
 
