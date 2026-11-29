@@ -56,7 +56,7 @@ The K20 remains a customer liability until allocated or refunded through a separ
 ## Remaining work before Phase 10 acceptance
 - Picking/packing scans, dispatch manifests, delivery runs and proof of delivery.
 - EFTPOS terminal integration and automated settlement matching.
-- Customer statement generation (PDF/CSV), email delivery, statement history and automated overdue reminders.
+- Customer statements: company/branch-scoped CSV exports are implemented from the Finance customer list, with invoice debits, posted receipt allocations, posted credit notes, date-range filtering and brought-forward opening balances. PDF output, email delivery, statement history and automated overdue reminders remain outstanding.
 - Price lists, customer-specific pricing, discount permissions and approval thresholds.
 - Multi-currency invoices/receipts and foreign-exchange gains/losses.
 - Complete GST debit/adjustment-note workflow and statutory G1 filing automation.
