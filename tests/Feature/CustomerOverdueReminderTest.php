@@ -60,6 +60,8 @@ final class CustomerOverdueReminderTest extends TestCase
     public function test_reminder_history_is_company_scoped_and_filterable(): void
     {
         [$company, $customer, , $user] = $this->fixture(false);
+        $user->forceFill(['mfa_enabled_at' => now(), 'mfa_secret' => 'encrypted-test-secret'])->save();
+        $user->companies()->attach($company->id, ['role_code' => 'owner', 'is_active' => true]);
         DB::table('customer_statement_reminders')->insert([
             'company_id'=>$company->id,'customer_id'=>$customer->id,'reminder_date'=>'2026-11-29',
             'recipient_email'=>$customer->email,'overdue_invoice_count'=>2,'overdue_amount'=>250,
