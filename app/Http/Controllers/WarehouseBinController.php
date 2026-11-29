@@ -91,4 +91,61 @@ class WarehouseBinController extends Controller
         });
         return back()->with('status', 'Stock put away into the selected bin. Warehouse ledger quantity was not changed.');
     }
+
+    public function transfer(Request $request)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.manage');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'source_bin_id' => ['required', 'integer', Rule::exists('warehouse_bins', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true))],
+            'destination_bin_id' => ['required', 'integer', 'different:source_bin_id', Rule::exists('warehouse_bins', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true))],
+            'product_id' => ['required', 'integer', Rule::exists('products', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true))],
+            'quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
+        ]);
+
+        DB::transaction(function () use ($data, $companyId, $branchId, $request) {
+            $bins = WarehouseBin::where('company_id', $companyId)
+                ->whereIn('id', [$data['source_bin_id'], $data['destination_bin_id']])
+                ->where('is_active', true)
+                ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
+                ->lockForUpdate()->get()->keyBy('id');
+            if ($bins->count() !== 2) {
+                throw ValidationException::withMessages(['destination_bin_id' => 'Both bins must belong to an accessible warehouse in the active company.']);
+            }
+            $source = $bins->get((int) $data['source_bin_id']);
+            $destination = $bins->get((int) $data['destination_bin_id']);
+            if ((int) $source->warehouse_id !== (int) $destination->warehouse_id) {
+                throw ValidationException::withMessages(['destination_bin_id' => 'Inter-bin transfers must remain within the same warehouse. Use a stock transfer for movement between warehouses.']);
+            }
+            if ($source->bin_type === 'quarantine' || $destination->bin_type === 'quarantine') {
+                throw ValidationException::withMessages(['destination_bin_id' => 'Quarantine stock must use the controlled quarantine workflow, not a normal bin transfer.']);
+            }
+            $product = Product::where('company_id', $companyId)->where('is_active', true)->lockForUpdate()->findOrFail($data['product_id']);
+            if (!$product->track_stock) {
+                throw ValidationException::withMessages(['product_id' => 'Stock tracking is disabled for this product.']);
+            }
+            $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
+                ->where('warehouse_id', $source->warehouse_id)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('pick','transfer_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->value('balance');
+            if ((float) $data['quantity'] > $balance + 0.0005) {
+                throw ValidationException::withMessages(['quantity' => 'Transfer exceeds the source bin balance. Available: '.$balance.'.']);
+            }
+            $quantity = round((float) $data['quantity'], 3);
+            $now = now();
+            foreach ([[$source, 'transfer_out'], [$destination, 'transfer_in']] as [$bin, $type]) {
+                DB::table('stock_bin_movements')->insert([
+                    'company_id' => $companyId, 'warehouse_id' => $source->warehouse_id,
+                    'warehouse_bin_id' => $bin->id, 'product_id' => $product->id,
+                    'movement_type' => $type, 'quantity' => $quantity,
+                    'reference_type' => 'bin_transfer', 'reference_id' => null,
+                    'created_by' => $request->user()->id, 'occurred_at' => $now,
+                    'created_at' => $now, 'updated_at' => $now,
+                ]);
+            }
+        });
+
+        return back()->with('status', 'Bin transfer recorded. Warehouse stock and valuation were unchanged.');
+    }
 }
