@@ -32,6 +32,7 @@ use App\Http\Controllers\SupplierStockReturnController;
 use App\Http\Controllers\ImportAssessmentController;
 use App\Http\Controllers\SupplierCreditNoteController;
 use App\Http\Controllers\WarehouseController;
+use App\Http\Controllers\WarehouseBinController;
 use App\Http\Middleware\AuditCompanyActivity;
 use App\Http\Middleware\EnsureMfaVerified;
 use App\Http\Middleware\EnsureCompanyAccess;
