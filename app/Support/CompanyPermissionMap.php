@@ -12,7 +12,7 @@ final class CompanyPermissionMap
     private const ALL = ['*'];
 
     private const KNOWN_PERMISSIONS = [
-        'inventory.view', 'inventory.manage', 'inventory.receive', 'inventory.transfer', 'inventory.adjust.approve',
+        'inventory.view', 'inventory.manage', 'inventory.replenishment.manage', 'inventory.receive', 'inventory.transfer', 'inventory.adjust.approve',
         'procurement.view', 'procurement.create', 'procurement.submit', 'procurement.receive', 'procurement.approve', 'procurement.invoice.match', 'procurement.invoice.approve',
         'finance.view', 'finance.create', 'finance.post', 'finance.reconcile', 'finance.fx.manage', 'finance.fx.approve',
         'sales.view', 'sales.create', 'sales.approve', 'sales.fulfill', 'sales.pricing.manage', 'sales.price.override',

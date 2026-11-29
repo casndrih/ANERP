@@ -157,3 +157,13 @@ Cycle counts capture expected and physical quantities for one product/bin. Varia
 - Warehouse dispatch picking resolves SKU, primary barcode and registered aliases to the exact product on the manifest; scans for products not on the manifest or already fully picked are rejected.
 - The original scan value is retained in the immutable pick-scan history. Existing SKU-based workflows remain supported.
 
+
+
+## Warehouse replenishment planning
+
+- Configure minimum, maximum, and reorder-point quantities per product and warehouse.
+- Planning distinguishes physical on-hand, approved sales-order reservations, unreserved available stock, outstanding incoming purchase-order quantities, and projected stock.
+- Incoming quantities include only submitted, approved, and partially received purchase orders; draft and fully received orders are excluded.
+- Suggested order quantity raises projected stock to the configured maximum when it reaches or falls below the reorder point.
+- Selected recommendations create a draft PGK purchase order at the product standard cost. The existing submit and independent approval workflow remains mandatory.
+- Company and assigned-branch scope is enforced for warehouse selection and all product/supplier references.

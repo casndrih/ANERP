@@ -73,6 +73,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/inventory/products', [ProductController::class, 'store'])->name('inventory.products.store');
     Route::get('/inventory/warehouses', [WarehouseController::class, 'index'])->name('inventory.warehouses.index');
     Route::post('/inventory/warehouses', [WarehouseController::class, 'store'])->name('inventory.warehouses.store');
+    Route::get('/inventory/replenishment', [WarehouseReplenishmentController::class, 'index'])->name('inventory.replenishment.index');
+    Route::post('/inventory/replenishment/levels', [WarehouseReplenishmentController::class, 'saveLevel'])->name('inventory.replenishment.levels');
+    Route::post('/inventory/replenishment/purchase-order', [WarehouseReplenishmentController::class, 'createPurchaseOrder'])->name('inventory.replenishment.purchase-order');
     Route::get('/inventory/bins', [WarehouseBinController::class, 'index'])->name('inventory.bins.index');
     Route::post('/inventory/bins', [WarehouseBinController::class, 'store'])->name('inventory.bins.store');
     Route::post('/inventory/bins/putaway', [WarehouseBinController::class, 'putaway'])->name('inventory.bins.putaway');
