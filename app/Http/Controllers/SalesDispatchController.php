@@ -69,6 +69,52 @@ class SalesDispatchController extends Controller
         return back()->with('status', 'Dispatch manifest prepared. Confirm dispatch when the goods leave the warehouse.');
     }
 
+    public function scan(Request $request, int $dispatch)
+    {
+        CompanyAuthorizer::requirePermission($request, 'sales.fulfill');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'scan_code' => ['required', 'string', 'max:120'],
+            'quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
+        ]);
+
+        DB::transaction(function () use ($dispatch, $companyId, $branchId, $request, $data) {
+            $manifest = SalesDispatch::where('company_id', $companyId)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->with('lines.orderLine.product')->lockForUpdate()->findOrFail($dispatch);
+            abort_unless($manifest->status === 'prepared', 409, 'Picking scans are accepted only while the manifest is prepared.');
+
+            $line = $manifest->lines->first(function ($candidate) use ($data) {
+                return $candidate->orderLine?->product?->sku === $data['scan_code']
+                    && (float) $candidate->picked_quantity < (float) $candidate->quantity - 0.0005;
+            });
+            if (!$line) {
+                throw ValidationException::withMessages(['scan_code' => 'This SKU is not on the manifest or its required quantity has already been picked.']);
+            }
+
+            $newPicked = round((float) $line->picked_quantity + (float) $data['quantity'], 3);
+            if ($newPicked > (float) $line->quantity + 0.0005) {
+                throw ValidationException::withMessages(['quantity' => 'Scanned quantity exceeds the manifest requirement.']);
+            }
+
+            DB::table('sales_dispatch_pick_scans')->insert([
+                'sales_dispatch_id' => $manifest->id,
+                'sales_dispatch_line_id' => $line->id,
+                'product_id' => $line->orderLine->product_id,
+                'scan_code' => $data['scan_code'],
+                'quantity' => round((float) $data['quantity'], 3),
+                'scanned_by' => $request->user()->id,
+                'scanned_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $line->update(['picked_quantity' => $newPicked]);
+        });
+
+        return back()->with('status', 'Warehouse pick scan recorded.');
+    }
+
     public function dispatch(Request $request, int $dispatch)
     {
         CompanyAuthorizer::requirePermission($request, 'sales.fulfill');
@@ -77,12 +123,50 @@ class SalesDispatchController extends Controller
         DB::transaction(function () use ($dispatch, $companyId, $branchId, $request) {
             $manifest = SalesDispatch::where('company_id', $companyId)
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
-                ->lockForUpdate()->findOrFail($dispatch);
+                ->with('lines.orderLine.product')->lockForUpdate()->findOrFail($dispatch);
             abort_unless($manifest->status === 'prepared', 409, 'Only prepared manifests can be dispatched.');
-            $manifest->update(['status' => 'dispatched', 'dispatched_by' => $request->user()->id, 'dispatched_at' => now()]);
+            abort_if($manifest->lines->isEmpty(), 422, 'A dispatch manifest must contain at least one line.');
+
+            $order = SalesOrder::where('company_id', $companyId)
+                ->lockForUpdate()->findOrFail($manifest->sales_order_id);
+            foreach ($manifest->lines as $line) {
+                if ((float) $line->picked_quantity + 0.0005 < (float) $line->quantity) {
+                    throw ValidationException::withMessages([
+                        'picking' => 'Complete the required SKU scans before dispatching '.$line->orderLine?->product?->name.'.',
+                    ]);
+                }
+                $productId = (int) $line->orderLine->product_id;
+                $onHand = InventoryLedger::onHand($companyId, (int) $order->warehouse_id, $productId);
+                if ((float) $line->quantity > $onHand + 0.0005) {
+                    throw ValidationException::withMessages([
+                        'stock' => 'Insufficient physical stock to dispatch '.$line->orderLine?->product?->name.'.',
+                    ]);
+                }
+            }
+
+            foreach ($manifest->lines as $line) {
+                InventoryLedger::record(
+                    $companyId,
+                    (int) $order->warehouse_id,
+                    (int) $line->orderLine->product_id,
+                    'issue',
+                    (float) $line->quantity,
+                    0,
+                    $request->user()->id,
+                    'sales_dispatch',
+                    $manifest->id,
+                    'Dispatch '.$manifest->dispatch_number.' for sales order '.$order->order_number
+                );
+            }
+
+            $manifest->update([
+                'status' => 'dispatched',
+                'dispatched_by' => $request->user()->id,
+                'dispatched_at' => now(),
+            ]);
         });
 
-        return back()->with('status', 'Dispatch recorded. The manifest is now awaiting proof of delivery.');
+        return back()->with('status', 'Picked quantities dispatched and issued from inventory. The manifest is now awaiting proof of delivery.');
     }
 
     public function pod(Request $request, int $dispatch)
