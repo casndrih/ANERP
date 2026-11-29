@@ -49,9 +49,15 @@ class CustomerReceiptController extends Controller
                     ->where('customer_credit_notes.company_id', $companyId)
                     ->selectRaw('COALESCE(SUM(customer_credit_notes.amount), 0)');
             }, 'amount_credited')
+            ->selectSub(function ($query) {
+                $query->from('customer_gst_withholding_certificates')
+                    ->whereColumn('customer_gst_withholding_certificates.customer_invoice_id', 'customer_invoices.id')
+                    ->where('customer_gst_withholding_certificates.status', 'verified')
+                    ->selectRaw('COALESCE(SUM(customer_gst_withholding_certificates.withheld_amount), 0)');
+            }, 'amount_withheld')
             ->orderBy('due_date')
             ->get()
-            ->filter(fn ($invoice) => round((float) $invoice->amount - (float) $invoice->amount_paid - (float) $invoice->amount_credited, 2) > 0);
+            ->filter(fn ($invoice) => round((float) $invoice->amount - (float) $invoice->amount_paid - (float) $invoice->amount_credited - (float) $invoice->amount_withheld, 2) > 0);
 
         $receipts = CustomerReceipt::with(['customer', 'bankAccount', 'allocations.invoice'])
             ->where('company_id', $companyId)

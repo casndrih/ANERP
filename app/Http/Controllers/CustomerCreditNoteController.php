@@ -141,7 +141,9 @@ class CustomerCreditNoteController extends Controller
                 ->where('customer_receipts.company_id', $companyId)->sum('customer_receipt_allocations.amount');
             $otherCredits = (float) CustomerCreditNote::where('company_id', $companyId)->where('customer_invoice_id', $invoice->id)
                 ->whereIn('status', ['draft', 'posted'])->where('id', '!=', $note->id)->sum('amount');
-            if ((float) $note->amount > round((float) $invoice->amount - $paid - $otherCredits, 2) + 0.009) {
+            $withheld = (float) DB::table('customer_gst_withholding_certificates')->where('company_id', $companyId)
+                ->where('customer_invoice_id', $invoice->id)->where('status', 'verified')->sum('withheld_amount');
+            if ((float) $note->amount > round((float) $invoice->amount - $paid - $otherCredits - $withheld, 2) + 0.009) {
                 throw ValidationException::withMessages(['credit_note' => 'Posting would credit more than the invoice outstanding balance.']);
             }
 

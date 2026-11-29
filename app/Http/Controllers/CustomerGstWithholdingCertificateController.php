@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Account;
+use App\Models\JournalEntry;
+use App\Models\JournalLine;
 use App\Support\CompanyAuthorizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -73,7 +77,9 @@ class CustomerGstWithholdingCertificateController extends Controller
             abort_unless($record && $record->status === 'draft', 409, 'Only draft certificates can be verified.');
             abort_if((int) $record->created_by === (int) $request->user()->id, 403, 'The certificate creator cannot verify their own evidence.');
             $invoice = DB::table('customer_invoices')->where('company_id', $companyId)->lockForUpdate()->find($record->customer_invoice_id);
-            abort_unless($invoice && $invoice->status === 'posted' && (int) $invoice->customer_id === (int) $record->customer_id, 422, 'The source invoice is no longer valid.');
+            abort_unless($invoice && $invoice->status === 'posted' && $invoice->currency === 'PGK'
+                && (int) $invoice->customer_id === (int) $record->customer_id
+                && (int) ($invoice->branch_id ?? 0) === (int) ($record->branch_id ?? 0), 422, 'The source invoice is no longer valid.');
             $verified = (float) DB::table('customer_gst_withholding_certificates')->where('customer_invoice_id', $invoice->id)
                 ->where('status', 'verified')->sum('withheld_amount');
             abort_if(round($verified + (float) $record->withheld_amount, 2) > (float) $invoice->gst_amount + 0.01, 422, 'Verified Section 65A certificates exceed the source invoice GST amount.');
@@ -83,10 +89,67 @@ class CustomerGstWithholdingCertificateController extends Controller
             abort_if(DB::table('gst_returns')->where('company_id', $companyId)
                 ->where('period_from', $periodFrom)->where('period_to', $periodTo)->exists(), 409,
                 'A GST return snapshot already exists for this period. Do not add evidence after return preparation.');
+
+            $ar = Account::where('company_id', $companyId)->where('account_code', '1100')->firstOrFail();
+            abort_unless($ar->account_type === 'asset', 422, 'Accounts receivable control account 1100 must be an asset.');
+            $withheld = Account::firstOrCreate(
+                ['company_id' => $companyId, 'account_code' => '1310'],
+                ['name' => 'GST withheld receivable', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => false, 'is_active' => true]
+            );
+            abort_unless($withheld->account_type === 'asset', 422, 'Account 1310 must be an asset account.');
+            $journal = JournalEntry::create([
+                'company_id' => $companyId, 'branch_id' => $record->branch_id,
+                'journal_number' => 'JV-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                'journal_date' => $record->withholding_date, 'source' => 'customer_gst_withholding',
+                'status' => 'posted', 'description' => 'Section 65A withholding certificate '.$record->certificate_number,
+                'created_by' => $record->created_by, 'posted_by' => $request->user()->id, 'posted_at' => now(),
+            ]);
+            JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $withheld->id,
+                'description' => 'GST withheld receivable · '.$record->certificate_number, 'debit' => $record->withheld_amount, 'credit' => 0]);
+            JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $ar->id,
+                'description' => 'Reduce customer receivable · '.$record->certificate_number, 'debit' => 0, 'credit' => $record->withheld_amount]);
             DB::table('customer_gst_withholding_certificates')->where('id', $record->id)->update([
-                'status' => 'verified', 'verified_by' => $request->user()->id, 'verified_at' => now(), 'updated_at' => now(),
+                'status' => 'verified', 'journal_entry_id' => $journal->id,
+                'verified_by' => $request->user()->id, 'verified_at' => now(), 'updated_at' => now(),
             ]);
         });
-        return back()->with('status', 'Section 65A certificate independently verified and available for its G1 period.');
+        return back()->with('status', 'Section 65A certificate verified and posted to GST withheld receivable and customer accounts receivable.');
+    }
+
+    public function reverse(Request $request, int $certificate)
+    {
+        CompanyAuthorizer::requirePermission($request, 'finance.post');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        DB::transaction(function () use ($certificate, $companyId, $branchId, $request) {
+            $record = DB::table('customer_gst_withholding_certificates')->where('company_id', $companyId)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->lockForUpdate()->find($certificate);
+            abort_unless($record && $record->status === 'verified' && $record->journal_entry_id, 409,
+                'Only posted, verified certificates can be reversed.');
+            abort_if((int) $record->verified_by === (int) $request->user()->id, 403,
+                'The verifier cannot reverse their own certificate.');
+            $date = \Carbon\Carbon::parse($record->withholding_date);
+            abort_if(DB::table('gst_returns')->where('company_id', $companyId)
+                ->where('period_from', $date->copy()->startOfMonth()->toDateString())
+                ->where('period_to', $date->copy()->endOfMonth()->toDateString())->exists(), 409,
+                'A GST return snapshot exists for this period; the certificate cannot be reversed.');
+            $original = JournalEntry::with('lines')->where('company_id', $companyId)->findOrFail($record->journal_entry_id);
+            $journal = JournalEntry::create([
+                'company_id' => $companyId, 'branch_id' => $record->branch_id,
+                'journal_number' => 'JV-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
+                'journal_date' => now()->toDateString(), 'source' => 'customer_gst_withholding_reversal',
+                'status' => 'posted', 'description' => 'Reverse Section 65A certificate '.$record->certificate_number,
+                'created_by' => $request->user()->id, 'posted_by' => $request->user()->id, 'posted_at' => now(),
+            ]);
+            foreach ($original->lines as $line) {
+                JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $line->account_id,
+                    'description' => 'Reversal · '.$record->certificate_number, 'debit' => $line->credit, 'credit' => $line->debit]);
+            }
+            DB::table('customer_gst_withholding_certificates')->where('id', $record->id)->update([
+                'status' => 'reversed', 'reversal_journal_entry_id' => $journal->id,
+                'reversed_by' => $request->user()->id, 'reversed_at' => now(), 'updated_at' => now(),
+            ]);
+        });
+        return back()->with('status', 'Section 65A certificate accounting entry reversed.');
     }
 }

@@ -21,21 +21,21 @@ final class GstReturnTest extends TestCase
     public function test_reconciled_return_requires_independent_approval_and_filing_then_is_locked(): void
     {
         [$company, $preparer, $approver] = $this->fixture();
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $return = DB::table('gst_returns')->first();
         self::assertSame('draft', $return->status);
         self::assertSame('2026-12-21', $return->due_date);
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.approve', $return->id))->assertForbidden();
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-returns.approve', $return->id))->assertRedirect()->assertSessionHasNoErrors();
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-returns.file', $return->id), ['filing_reference' => 'IRC-ACK-2026-11'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('gst_returns', ['id' => $return->id, 'status' => 'filed', 'filing_reference' => 'IRC-ACK-2026-11']);
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-returns.approve', $return->id))->assertStatus(409);
     }
 
@@ -48,14 +48,14 @@ final class GstReturnTest extends TestCase
         JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $sales->id, 'description' => 'Sales', 'debit' => 10, 'credit' => 0]);
         JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $output->id, 'description' => 'GST', 'debit' => 0, 'credit' => 10]);
 
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30'])
             ->assertRedirect()->assertSessionHasNoErrors();
         $return = DB::table('gst_returns')->first();
         self::assertSame('mismatch', $return->reconciliation_status);
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-returns.approve', $return->id))->assertStatus(422);
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30'])
             ->assertSessionHasErrors('period_from');
     }
@@ -63,7 +63,7 @@ final class GstReturnTest extends TestCase
     public function test_quarterly_period_requires_exact_calendar_quarter(): void
     {
         [$company, $preparer] = $this->fixture();
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'quarterly', 'period_from' => '2026-10-01', 'period_to' => '2026-12-30'])
             ->assertSessionHasErrors('frequency');
@@ -100,7 +100,7 @@ final class GstReturnTest extends TestCase
 
         $payload = ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30',
             'province_sales' => ['Morobe' => '110.00']];
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
         $return = DB::table('gst_returns')->first();
         self::assertSame('reconciled', $return->reconciliation_status);
@@ -132,7 +132,7 @@ final class GstReturnTest extends TestCase
             'gst_treatment' => 'standard', 'gst_rate' => 10, 'net_amount' => 100, 'gst_amount' => 10,
             'created_by' => $preparer->id, 'posted_by' => $approver->id, 'posted_at' => now(),
         ]);
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30', 'province_sales' => ['Morobe' => '100.00']])
             ->assertSessionHasErrors('province_sales');
@@ -144,18 +144,18 @@ final class GstReturnTest extends TestCase
         [$company, $preparer] = $this->fixture();
         $payload = ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30',
             'deferred_import_liability' => '10.00', 'adjustment_evidence_reference' => 'IRC-DEF-001'];
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), $payload)->assertStatus(422);
         $company->forceFill([
             'gst_deferral_approved' => true, 'gst_deferral_approval_reference' => 'IRC-DEF-APPROVED-001',
             'gst_deferral_effective_from' => '2026-01-01', 'gst_deferral_effective_to' => '2026-12-31',
         ])->save();
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), $payload)->assertStatus(422);
         $payload['adjustment_evidence_reference'] = 'IRC-DEF-APPROVED-001';
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-returns.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
         $return = DB::table('gst_returns')->first();
         self::assertSame('10.00', $return->deferred_import_liability);
@@ -180,18 +180,18 @@ final class GstReturnTest extends TestCase
         $payload = ['customer_id' => $customer->id, 'customer_invoice_id' => $invoice->id,
             'certificate_number' => 'S65A-001', 'withholding_date' => '2026-11-20',
             'withheld_amount' => '6.00', 'evidence_reference' => 'irc-certificate-001.pdf'];
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-withholding.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
         $certificate = DB::table('customer_gst_withholding_certificates')->where('certificate_number', 'S65A-001')->first();
         self::assertSame('draft', $certificate->status);
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->post(route('finance.gst-withholding.verify', $certificate->id))->assertForbidden();
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-withholding.verify', $certificate->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('customer_gst_withholding_certificates', ['id' => $certificate->id, 'status' => 'verified']);
         $payload['certificate_number'] = 'S65A-002';
         $payload['withheld_amount'] = '5.00';
-        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+        $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
             ->from(route('finance.gst-withholding.index'))
             ->post(route('finance.gst-withholding.store'), $payload)->assertSessionHasErrors('withheld_amount');
     }
@@ -213,7 +213,7 @@ final class GstReturnTest extends TestCase
         return $user;
     }
 
-    private function session(Company $company, User $user): array
+    private function testSession(Company $company, User $user): array
     {
         return ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
     }

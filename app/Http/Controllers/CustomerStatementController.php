@@ -147,6 +147,10 @@ class CustomerStatementController extends Controller
         $credits = CustomerCreditNote::query()->where('company_id', $companyId)->where('customer_id', $account->id)
             ->where('status', 'posted')->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->get(['credit_note_number', 'credit_note_date', 'description', 'amount', 'currency']);
+        $withholdings = DB::table('customer_gst_withholding_certificates')->where('company_id', $companyId)
+            ->where('customer_id', $account->id)->where('status', 'verified')
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->get(['certificate_number', 'withholding_date', 'withheld_amount']);
         $entries = collect();
         foreach ($invoices as $invoice) $entries->push([
             'date' => $invoice->invoice_date->toDateString(), 'reference' => $invoice->invoice_number,
@@ -157,6 +161,11 @@ class CustomerStatementController extends Controller
             'date' => $receipt->receipt_date, 'reference' => $receipt->receipt_number,
             'type' => 'Receipt allocation', 'description' => $receipt->description,
             'debit' => 0.0, 'credit' => (float) $receipt->amount, 'currency' => $receipt->currency,
+        ]);
+        foreach ($withholdings as $certificate) $entries->push([
+            'date' => $certificate->withholding_date, 'reference' => $certificate->certificate_number,
+            'type' => 'GST withholding (Section 65A)', 'description' => 'Customer GST withheld at source',
+            'debit' => 0.0, 'credit' => (float) $certificate->withheld_amount, 'currency' => 'PGK',
         ]);
         foreach ($credits as $credit) $entries->push([
             'date' => $credit->credit_note_date->toDateString(), 'reference' => $credit->credit_note_number,

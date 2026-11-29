@@ -21,6 +21,10 @@ return new class extends Migration {
             $table->foreignId('created_by')->constrained('users')->restrictOnDelete();
             $table->foreignId('verified_by')->nullable()->constrained('users')->nullOnDelete();
             $table->timestamp('verified_at')->nullable();
+            $table->foreignId('journal_entry_id')->nullable()->constrained('journal_entries')->restrictOnDelete();
+            $table->foreignId('reversal_journal_entry_id')->nullable()->constrained('journal_entries')->restrictOnDelete();
+            $table->foreignId('reversed_by')->nullable()->constrained('users')->nullOnDelete();
+            $table->timestamp('reversed_at')->nullable();
             $table->timestamps();
             $table->unique(['company_id', 'certificate_number'], 'customer_gst_withholding_certificate_unique');
             $table->index(['company_id', 'withholding_date', 'status'], 'customer_gst_withholding_period_idx');
