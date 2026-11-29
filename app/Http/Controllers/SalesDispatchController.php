@@ -78,6 +78,7 @@ class SalesDispatchController extends Controller
         $data = $request->validate([
             'scan_code' => ['required', 'string', 'max:120'],
             'quantity' => ['required', 'numeric', 'gt:0', 'max:1000000'],
+            'bin_barcode' => ['nullable', 'string', 'max:120'],
         ]);
 
         DB::transaction(function () use ($dispatch, $companyId, $branchId, $request, $data) {
@@ -85,6 +86,16 @@ class SalesDispatchController extends Controller
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
                 ->with('lines.orderLine.product')->lockForUpdate()->findOrFail($dispatch);
             abort_unless($manifest->status === 'prepared', 409, 'Picking scans are accepted only while the manifest is prepared.');
+
+            $order = SalesOrder::where('company_id', $companyId)->findOrFail($manifest->sales_order_id);
+            $configuredBins = DB::table('warehouse_bins')->where('company_id', $companyId)->where('warehouse_id', $order->warehouse_id)->where('is_active', true)->exists();
+            $bin = null;
+            if ($configuredBins) {
+                if (empty($data['bin_barcode'])) throw ValidationException::withMessages(['bin_barcode' => 'Scan a warehouse bin barcode before confirming this pick.']);
+                $bin = DB::table('warehouse_bins')->where('company_id', $companyId)->where('warehouse_id', $order->warehouse_id)
+                    ->where('barcode', $data['bin_barcode'])->where('is_active', true)->whereIn('bin_type', ['pick', 'reserve'])->lockForUpdate()->first();
+                if (!$bin) throw ValidationException::withMessages(['bin_barcode' => 'The scanned bin is unknown, inactive, or not a picking bin for this warehouse.']);
+            }
 
             $line = $manifest->lines->first(function ($candidate) use ($data) {
                 return $candidate->orderLine?->product?->sku === $data['scan_code']
@@ -99,10 +110,26 @@ class SalesDispatchController extends Controller
                 throw ValidationException::withMessages(['quantity' => 'Scanned quantity exceeds the manifest requirement.']);
             }
 
+            if ($bin) {
+                $binBalance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
+                    ->where('warehouse_id', $order->warehouse_id)->where('warehouse_bin_id', $bin->id)
+                    ->where('product_id', $line->orderLine->product_id)
+                    ->selectRaw('COALESCE(SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\') THEN -quantity ELSE 0 END),0) AS balance')->value('balance');
+                if ((float) $data['quantity'] > $binBalance + 0.0005) throw ValidationException::withMessages(['quantity' => 'The selected bin does not contain enough of this SKU. Bin balance: '.$binBalance.'.']);
+                DB::table('stock_bin_movements')->insert([
+                    'company_id' => $companyId, 'warehouse_id' => $order->warehouse_id, 'warehouse_bin_id' => $bin->id,
+                    'product_id' => $line->orderLine->product_id, 'movement_type' => 'pick',
+                    'quantity' => round((float) $data['quantity'], 3), 'reference_type' => 'sales_dispatch',
+                    'reference_id' => $manifest->id, 'created_by' => $request->user()->id,
+                    'occurred_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+
             DB::table('sales_dispatch_pick_scans')->insert([
                 'sales_dispatch_id' => $manifest->id,
                 'sales_dispatch_line_id' => $line->id,
                 'product_id' => $line->orderLine->product_id,
+                'warehouse_bin_id' => $bin?->id,
                 'scan_code' => $data['scan_code'],
                 'quantity' => round((float) $data['quantity'], 3),
                 'scanned_by' => $request->user()->id,
