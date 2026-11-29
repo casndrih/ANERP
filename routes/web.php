@@ -14,6 +14,7 @@ use App\Http\Controllers\PosSessionController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\GstSummaryController;
 use App\Http\Controllers\GstReturnController;
+use App\Http\Controllers\CustomerGstWithholdingCertificateController;
 use App\Http\Controllers\SupplierPaymentController;
 use App\Http\Controllers\SupplierGstWithholdingController;
 use App\Http\Controllers\CustomerReceiptController;
@@ -120,6 +121,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/finance/fx-rates/{rate}/approve', [ForeignExchangeRateController::class, 'approve'])->name('finance.fx-rates.approve');
     Route::post('/finance/tax-settings', [FinanceController::class, 'storeGstSettings'])->name('finance.tax-settings');
     Route::get('/finance/gst-summary', [GstSummaryController::class, 'index'])->name('finance.gst-summary');
+    Route::get('/finance/gst-withholding-certificates', [CustomerGstWithholdingCertificateController::class, 'index'])->name('finance.gst-withholding.index');
+    Route::post('/finance/gst-withholding-certificates', [CustomerGstWithholdingCertificateController::class, 'store'])->name('finance.gst-withholding.store');
+    Route::post('/finance/gst-withholding-certificates/{certificate}/verify', [CustomerGstWithholdingCertificateController::class, 'verify'])->name('finance.gst-withholding.verify');
     Route::get('/finance/gst-returns', [GstReturnController::class, 'index'])->name('finance.gst-returns.index');
     Route::post('/finance/gst-returns', [GstReturnController::class, 'store'])->name('finance.gst-returns.store');
     Route::post('/finance/gst-returns/{gstReturn}/approve', [GstReturnController::class, 'approve'])->name('finance.gst-returns.approve');
