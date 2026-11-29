@@ -21,7 +21,7 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         [$company,$branch,$source,$destination,$product,$creator,$dispatcher,$receiver] = $this->fixture();
         InventoryLedger::record($company->id,$source->id,$product->id,'opening',10,4,$creator->id,'transfer_test_opening');
 
-        $this->actingAs($creator)->withSession($this->session($company,$creator))->post(route('inventory.movements.transfer'),[
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('inventory.movements.transfer'),[
             'from_warehouse_id'=>$source->id,'to_warehouse_id'=>$destination->id,
             'product_id'=>$product->id,'quantity'=>6,'unit_cost'=>4,'notes'=>'Inter-branch replenishment',
         ])->assertRedirect()->assertSessionHasNoErrors();
@@ -31,24 +31,24 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         $this->assertSame(10.0,InventoryLedger::onHand($company->id,$source->id,$product->id));
         $this->assertSame(0.0,InventoryLedger::onHand($company->id,$destination->id,$product->id));
 
-        $this->actingAs($creator)->withSession($this->session($company,$creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
             ->post(route('inventory.transfers.dispatch',$transfer->id))->assertSessionHasErrors('transfer');
 
-        $this->actingAs($dispatcher)->withSession($this->session($company,$dispatcher))
+        $this->actingAs($dispatcher)->withSession($this->sessionData($company,$dispatcher))
             ->post(route('inventory.transfers.dispatch',$transfer->id))->assertRedirect()->assertSessionHasNoErrors();
 
         $this->assertSame(4.0,InventoryLedger::onHand($company->id,$source->id,$product->id));
         $this->assertSame(0.0,InventoryLedger::onHand($company->id,$destination->id,$product->id));
 
-        $this->actingAs($dispatcher)->withSession($this->session($company,$dispatcher))
+        $this->actingAs($dispatcher)->withSession($this->sessionData($company,$dispatcher))
             ->post(route('inventory.transfers.receive',$transfer->id),['received_quantity'=>6])
             ->assertSessionHasErrors('transfer');
 
-        $this->actingAs($receiver)->withSession($this->session($company,$receiver))
+        $this->actingAs($receiver)->withSession($this->sessionData($company,$receiver))
             ->post(route('inventory.transfers.receive',$transfer->id),['received_quantity'=>5])
             ->assertSessionHasErrors('discrepancy_notes');
 
-        $this->actingAs($receiver)->withSession($this->session($company,$receiver))
+        $this->actingAs($receiver)->withSession($this->sessionData($company,$receiver))
             ->post(route('inventory.transfers.receive',$transfer->id),[
                 'received_quantity'=>5,'discrepancy_notes'=>'One unit missing on arrival; incident recorded.',
             ])->assertRedirect()->assertSessionHasNoErrors();
@@ -65,14 +65,14 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
     {
         [$company,$branch,$source,$destination,$product,$creator,$dispatcher,$receiver] = $this->fixture();
         InventoryLedger::record($company->id,$source->id,$product->id,'opening',5,2,$creator->id,'transfer_test_opening');
-        $this->actingAs($creator)->withSession($this->session($company,$creator))->post(route('inventory.movements.transfer'),[
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('inventory.movements.transfer'),[
             'from_warehouse_id'=>$source->id,'to_warehouse_id'=>$destination->id,
             'product_id'=>$product->id,'quantity'=>3,'unit_cost'=>2,
         ])->assertRedirect();
         $transfer=DB::table('stock_transfers')->where('company_id',$company->id)->first();
-        $this->actingAs($dispatcher)->withSession($this->session($company,$dispatcher))
+        $this->actingAs($dispatcher)->withSession($this->sessionData($company,$dispatcher))
             ->post(route('inventory.transfers.dispatch',$transfer->id))->assertRedirect()->assertSessionHasNoErrors();
-        $this->actingAs($receiver)->withSession($this->session($company,$receiver))
+        $this->actingAs($receiver)->withSession($this->sessionData($company,$receiver))
             ->post(route('inventory.transfers.receive',$transfer->id),['received_quantity'=>4])
             ->assertSessionHasErrors('received_quantity');
         $this->assertSame(0.0,InventoryLedger::onHand($company->id,$destination->id,$product->id));
@@ -95,7 +95,7 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         return [$company,$branch,$source,$destination,$product,...$users];
     }
 
-    private function session(Company $company, User $user): array
+    private function sessionData(Company $company, User $user): array
     {
         return ['active_company_id'=>$company->id,'mfa_verified_user_id'=>$user->id];
     }
