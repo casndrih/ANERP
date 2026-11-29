@@ -103,3 +103,16 @@ This is an implementation candidate, not a production certification. It must pas
 - Manifests move through prepared → dispatched → delivered. A dispatched manifest requires a named receiver before POD can be recorded; optional docket/POD reference and delivery-condition notes are retained with the user and timestamp.
 - Dispatch and POD actions are tenant- and active-branch-scoped and require the sales fulfilment permission.
 - Sales-order fulfilment now prepares the draft invoice but does not issue stock. Each prepared manifest requires SKU scans against the product SKU before dispatch; scans are quantity-bounded and retained with user/time audit data. Confirming dispatch checks physical on-hand stock, aggregates duplicate SKUs, creates costed inventory issue movements for the dispatched quantities, and posts the corresponding inventory/COGS journal through the existing inventory ledger. A sales-order invoice cannot be posted until every order line has been fully dispatched across its manifests. Remaining warehouse work includes barcode aliases/GTIN support, bin locations, wave/batch picking, packing verification, handheld camera integration, shipment-specific invoices, POD file/signature capture and carrier integrations.
+
+
+## Warehouse bin locations, put-away and directed picking
+
+- Warehouse bin masters are company- and warehouse-scoped, with unique warehouse bin codes and company-wide unique scan barcodes. Bins carry zone/aisle/rack/shelf coordinates and a pick, reserve or quarantine type.
+- Put-away records an allocation movement against stock already present in the warehouse ledger. It does not create inventory, change valuation, or post a second general-ledger movement. Put-away is rejected when it exceeds unallocated warehouse on-hand; quarantine bins cannot receive sellable put-away.
+- Bin quantities are derived from an append-only `stock_bin_movements` ledger. Dispatch scans record the bin barcode and a negative pick movement; the bin must be active, belong to the order warehouse, be a pick/reserve bin, and contain the scanned SKU quantity.
+- Warehouses with configured active bins require a bin barcode on each dispatch pick scan. Warehouses without configured bins retain the previous SKU-only scan flow for backward compatibility.
+- Dispatch completion records the bin allocation release and posts the existing warehouse stock issue exactly once. The bin balance is not double-decremented by the dispatch completion record.
+- The warehouse bin screen provides bin creation, put-away and derived bin balances. The sales dispatch scan form accepts product SKU and bin barcode.
+- Automated coverage verifies put-away cannot allocate more than physical unallocated stock, company-wide barcode uniqueness, required bin barcode, invalid-bin rejection, bin stock enforcement, scan audit retention and dispatch reconciliation.
+
+Operational boundaries: inter-bin transfer workflows, directed replenishment/wave picking, cycle-count-by-bin, quarantine release/disposal, GTIN aliases and barcode label/PDF printing remain follow-up work. Existing stock that has not been put away is intentionally not selectable from a configured-bin dispatch workflow until allocated to a pick/reserve bin.
