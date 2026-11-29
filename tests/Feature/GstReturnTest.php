@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\Account;
 use App\Models\Branch;
 use App\Models\Company;
+use App\Models\Customer;
+use App\Models\CustomerInvoice;
 use App\Models\JournalEntry;
 use App\Models\JournalLine;
 use App\Models\User;
@@ -65,6 +67,66 @@ final class GstReturnTest extends TestCase
             ->from(route('finance.gst-returns.index'))
             ->post(route('finance.gst-returns.store'), ['frequency' => 'quarterly', 'period_from' => '2026-10-01', 'period_to' => '2026-12-30'])
             ->assertSessionHasErrors('period_to');
+    }
+
+
+    public function test_g1_lines_and_provincial_allocation_keep_section65a_credit_separate(): void
+    {
+        [$company, $preparer, $approver, $branch] = $this->fixture(true);
+        $company->forceFill(['gst_registered' => true])->save();
+        $customer = Customer::create(['company_id' => $company->id, 'code' => 'GST-RET-CUST', 'name' => 'GST return customer', 'is_active' => true]);
+        $ar = Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'AR', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
+        $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
+        $output = Account::create(['company_id' => $company->id, 'account_code' => '2100', 'name' => 'GST output', 'account_type' => 'liability', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
+        CustomerInvoice::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id, 'revenue_account_id' => $revenue->id,
+            'invoice_number' => 'GST-RET-INV-1', 'invoice_date' => '2026-11-12', 'due_date' => '2026-11-30',
+            'amount' => 110, 'currency' => 'PGK', 'description' => 'Taxable sale', 'status' => 'posted',
+            'gst_treatment' => 'standard', 'gst_rate' => 10, 'net_amount' => 100, 'gst_amount' => 10,
+            'created_by' => $preparer->id, 'posted_by' => $approver->id, 'posted_at' => now(),
+        ]);
+        $journal = JournalEntry::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'journal_number' => 'GST-RET-JE-1', 'journal_date' => '2026-11-12', 'source' => 'customer_invoice', 'status' => 'posted', 'description' => 'GST sale', 'posted_by' => $approver->id, 'posted_at' => now()]);
+        JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $ar->id, 'description' => 'AR', 'debit' => 110, 'credit' => 0]);
+        JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $revenue->id, 'description' => 'Revenue', 'debit' => 0, 'credit' => 100]);
+        JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $output->id, 'description' => 'Output GST', 'debit' => 0, 'credit' => 10]);
+
+        $payload = ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30',
+            'section65a_credit' => '2.00', 'section65a_reference' => 'S65A-CERT-001', 'province_sales' => ['Morobe' => '110.00']];
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->post(route('finance.gst-returns.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
+        $return = DB::table('gst_returns')->first();
+        self::assertSame('reconciled', $return->reconciliation_status);
+        self::assertSame('10.00', $return->output_gst);
+        self::assertSame('0.00', $return->input_gst);
+        self::assertSame('10.00', $return->net_payable);
+        self::assertSame('2.00', $return->section65a_credit);
+        $summary = json_decode($return->summary_snapshot, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(110.0, $summary['g1_line_5_taxable_sales_pgk']);
+        self::assertSame(10.0, $summary['g1_line_6_output_debits_pgk']);
+        self::assertSame(10.0, $summary['g1_line_15_gst_payable_refundable_pgk']);
+        self::assertSame(2.0, $summary['g1_line_16_section65a_credit_pgk']);
+        $province = json_decode($return->province_schedule, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('Morobe', $province[0]['province']);
+        self::assertSame(10.0, $province[0]['gst_allocated']);
+    }
+
+    public function test_g1_provincial_sales_must_reconcile_to_taxable_sales(): void
+    {
+        [$company, $preparer, $approver, $branch] = $this->fixture(true);
+        $company->forceFill(['gst_registered' => true])->save();
+        $customer = Customer::create(['company_id' => $company->id, 'code' => 'GST-RET-CUST2', 'name' => 'GST return customer 2', 'is_active' => true]);
+        $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
+        CustomerInvoice::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id, 'revenue_account_id' => $revenue->id,
+            'invoice_number' => 'GST-RET-INV-2', 'invoice_date' => '2026-11-12', 'due_date' => '2026-11-30',
+            'amount' => 110, 'currency' => 'PGK', 'description' => 'Taxable sale', 'status' => 'posted',
+            'gst_treatment' => 'standard', 'gst_rate' => 10, 'net_amount' => 100, 'gst_amount' => 10,
+            'created_by' => $preparer->id, 'posted_by' => $approver->id, 'posted_at' => now(),
+        ]);
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->from(route('finance.gst-returns.index'))
+            ->post(route('finance.gst-returns.store'), ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30', 'province_sales' => ['Morobe' => '100.00']])
+            ->assertSessionHasErrors('province_sales');
     }
 
     private function fixture(bool $withBranch = false): array
