@@ -128,6 +128,17 @@ class GstReturnController extends Controller
         $output = (float) (clone $sales)->where('gst_treatment', 'standard')->sum('gst_amount')
             + (float) (clone $debit)->where('gst_treatment', 'standard')->sum('gst_amount')
             - (float) (clone $credit)->where('gst_treatment', 'standard')->sum('gst_amount');
+        $netExpression = DB::raw('COALESCE(net_amount, amount - gst_amount)');
+        $salesNet = (float) (clone $sales)->sum($netExpression) + (float) (clone $debit)->sum('net_amount') - (float) (clone $credit)->sum('net_amount');
+        $taxableSales = (float) (clone $sales)->where('gst_treatment', 'standard')->sum($netExpression)
+            + (float) (clone $debit)->where('gst_treatment', 'standard')->sum('net_amount')
+            - (float) (clone $credit)->where('gst_treatment', 'standard')->sum('net_amount');
+        $exemptSales = (float) (clone $sales)->where('gst_treatment', 'exempt')->sum($netExpression)
+            + (float) (clone $debit)->where('gst_treatment', 'exempt')->sum('net_amount')
+            - (float) (clone $credit)->where('gst_treatment', 'exempt')->sum('net_amount');
+        $zeroRatedSales = (float) (clone $sales)->where('gst_treatment', 'zero_rated')->sum($netExpression)
+            + (float) (clone $debit)->where('gst_treatment', 'zero_rated')->sum('net_amount')
+            - (float) (clone $credit)->where('gst_treatment', 'zero_rated')->sum('net_amount');
         $bills = DB::table('supplier_bills')->where('company_id', $companyId)->where('status', 'posted')->where('input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('bill_date', [$from->toDateString(), $to->toDateString()]);
         $scn = DB::table('supplier_credit_notes')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_credit_notes.supplier_bill_id')->where('supplier_credit_notes.company_id', $companyId)->where('supplier_credit_notes.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
@@ -135,6 +146,7 @@ class GstReturnController extends Controller
         $stockReturns = DB::table('supplier_stock_returns')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_stock_returns.supplier_bill_id')->where('supplier_stock_returns.company_id', $companyId)->where('supplier_stock_returns.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('supplier_stock_returns.branch_id', $branchId))->whereBetween('supplier_stock_returns.return_date', [$from->toDateString(), $to->toDateString()]);
         $input = (float) (clone $bills)->sum('gst_amount') - (float) (clone $scn)->sum('gst_amount') - (float) (clone $stockReturns)->sum('gst_amount');
+        $eligiblePurchases = (float) (clone $bills)->sum('net_amount') - (float) (clone $scn)->sum('supplier_credit_notes.net_amount') - (float) (clone $stockReturns)->sum('supplier_stock_returns.net_amount');
         $section65a = (float) DB::table('supplier_gst_remittances')->where('company_id', $companyId)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('remittance_date', [$from->toDateString(), $to->toDateString()])->sum('amount');
         $ledger = DB::table('journal_lines')->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
@@ -155,7 +167,7 @@ class GstReturnController extends Controller
         return ['output' => round($output, 2), 'input' => round($input, 2), 'section65a' => round($section65a, 2),
             'ledger_output' => round($ledgerOutput, 2), 'ledger_input' => round($ledgerInput, 2), 'output_diff' => $od, 'input_diff' => $id,
             'status' => abs($od) <= .01 && abs($id) <= .01 ? 'reconciled' : 'mismatch',
-            'summary' => ['output_gst_pgk' => round($output, 2), 'eligible_input_gst_pgk' => round($input, 2), 'section65a_remittances_pgk' => round($section65a, 2), 'net_payable_pgk' => round($output - $input - $section65a, 2)],
+            'summary' => ['total_sales_pgk' => round($salesNet, 2), 'taxable_sales_pgk' => round($taxableSales, 2), 'exempt_sales_pgk' => round($exemptSales, 2), 'zero_rated_sales_pgk' => round($zeroRatedSales, 2), 'eligible_purchases_pgk' => round($eligiblePurchases, 2), 'output_gst_pgk' => round($output, 2), 'eligible_input_gst_pgk' => round($input, 2), 'section65a_remittances_pgk' => round($section65a, 2), 'net_payable_pgk' => round($output - $input - $section65a, 2)],
             'schedule' => $schedule];
     }
 
