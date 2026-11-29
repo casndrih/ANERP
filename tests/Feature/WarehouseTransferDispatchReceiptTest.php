@@ -1,16 +1,16 @@
 <?php
 
-namespace Tests\\Feature;
+namespace Tests\Feature;
 
-use App\\Models\\Branch;
-use App\\Models\\Company;
-use App\\Models\\Product;
-use App\\Models\\User;
-use App\\Models\\Warehouse;
-use App\\Support\\InventoryLedger;
-use Illuminate\\Foundation\\Testing\\RefreshDatabase;
-use Illuminate\\Support\\Facades\\DB;
-use Tests\\TestCase;
+use App\Models\Branch;
+use App\Models\Company;
+use App\Models\Product;
+use App\Models\User;
+use App\Models\Warehouse;
+use App\Support\InventoryLedger;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
 
 final class WarehouseTransferDispatchReceiptTest extends TestCase
 {
