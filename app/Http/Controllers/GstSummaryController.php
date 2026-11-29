@@ -83,7 +83,8 @@ class GstSummaryController extends Controller
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->whereBetween('remittance_date', [$from->toDateString(), $to->toDateString()])
             ->sum('amount');
-        $netGstAfterSection65A = round($netGstBeforeSection65A - $section65aRemittances, 2);
+        // Supplier GST withheld and remitted under G2 is a separate obligation; it is not the taxpayer's G1 line 16 credit.
+        $netGstAfterSection65A = $netGstBeforeSection65A;
 
         return view('finance.gst-summary.index', [
             'company' => $company, 'from' => $from->toDateString(), 'to' => $to->toDateString(),
