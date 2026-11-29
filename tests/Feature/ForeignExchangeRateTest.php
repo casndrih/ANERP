@@ -16,7 +16,7 @@ final class ForeignExchangeRateTest extends TestCase
         [$company, $creator, $approver] = $this->fixture('FX-A');
         $payload = ['quote_currency' => 'usd', 'rate' => '3.8500000000', 'effective_date' => '2026-11-29', 'source' => 'Bank published quote'];
 
-        $this->actingAs($creator)->withSession($this->session($company, $creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->post(route('finance.fx-rates.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
 
         $rate = \Illuminate\Support\Facades\DB::table('foreign_exchange_rates')->where('company_id', $company->id)->first();
@@ -25,10 +25,10 @@ final class ForeignExchangeRateTest extends TestCase
         self::assertSame('3.8500000000', $rate->rate);
         self::assertSame('pending', $rate->status);
 
-        $this->actingAs($creator)->withSession($this->session($company, $creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->post(route('finance.fx-rates.approve', $rate->id))->assertForbidden();
 
-        $this->actingAs($approver)->withSession($this->session($company, $approver))
+        $this->actingAs($approver)->withSession($this->sessionData($company, $approver))
             ->post(route('finance.fx-rates.approve', $rate->id))->assertRedirect()->assertSessionHasNoErrors();
 
         self::assertDatabaseHas('foreign_exchange_rates', [
@@ -37,20 +37,20 @@ final class ForeignExchangeRateTest extends TestCase
         ]);
 
         [$otherCompany, $otherUser] = $this->fixture('FX-B');
-        $this->actingAs($otherUser)->withSession($this->session($otherCompany, $otherUser))
+        $this->actingAs($otherUser)->withSession($this->sessionData($otherCompany, $otherUser))
             ->post(route('finance.fx-rates.approve', $rate->id))->assertNotFound();
     }
 
     public function test_base_currency_and_invalid_exchange_rates_are_rejected(): void
     {
         [$company, $creator] = $this->fixture('FX-C');
-        $this->actingAs($creator)->withSession($this->session($company, $creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->from(route('finance.fx-rates.index'))
             ->post(route('finance.fx-rates.store'), [
                 'quote_currency' => 'PGK', 'rate' => 1, 'effective_date' => '2026-11-29', 'source' => 'Internal',
             ])->assertRedirect()->assertSessionHasErrors('quote_currency');
 
-        $this->actingAs($creator)->withSession($this->session($company, $creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->from(route('finance.fx-rates.index'))
             ->post(route('finance.fx-rates.store'), [
                 'quote_currency' => 'USD', 'rate' => 0, 'effective_date' => '2026-11-29', 'source' => 'Internal',
@@ -73,7 +73,7 @@ final class ForeignExchangeRateTest extends TestCase
         return $user;
     }
 
-    private function session(Company $company, User $user): array
+    private function sessionData(Company $company, User $user): array
     {
         return ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
     }
