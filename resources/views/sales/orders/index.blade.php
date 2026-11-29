@@ -43,8 +43,9 @@
 @foreach($manifest->lines as $manifestLine)<div>{{ $manifestLine->orderLine?->product?->name }} · {{ number_format((float)$manifestLine->quantity,3) }}</div>@endforeach
 @if($manifest->status==='prepared')
 <div class="mt-2 space-y-1">@foreach($manifest->lines as $manifestLine)<div class="flex justify-between gap-2"><span>{{ $manifestLine->orderLine?->product?->sku }} · {{ $manifestLine->orderLine?->product?->name }}</span><strong>{{ number_format((float)$manifestLine->picked_quantity,3) }} / {{ number_format((float)$manifestLine->quantity,3) }} picked</strong></div>@endforeach</div>
-<form method="POST" action="{{ route('sales.dispatches.scan',$manifest->id) }}" class="mt-2 grid grid-cols-[1fr_90px_auto] gap-2">@csrf
+<form method="POST" action="{{ route('sales.dispatches.scan',$manifest->id) }}" class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_90px_auto]">@csrf
 <input name="scan_code" required maxlength="120" autofocus placeholder="Scan / enter product SKU" class="min-w-0 rounded-lg bg-white p-2">
+<input name="bin_barcode" maxlength="120" placeholder="Bin barcode (required when bins configured)" class="min-w-0 rounded-lg bg-white p-2">
 <input name="quantity" type="number" min="0.001" step="0.001" value="1" required class="w-full rounded-lg bg-white p-2">
 <button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Record scan</button></form>
 <form method="POST" action="{{ route('sales.dispatches.dispatch',$manifest->id) }}" class="mt-2">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-white">Confirm picked & dispatch</button></form>
