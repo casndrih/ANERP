@@ -10,10 +10,10 @@ The Phase 1 GitHub Actions workflow validates:
 - A clean installation against a fresh PostgreSQL/Redis stack and Laravel migration status.
 - Bootstrap idempotency: a second run must preserve the installed Laravel APP_KEY and database password.
 - A controlled upgrade with database, persistent-storage and restricted .env backups.
-- PostgreSQL custom dump readability (pg_restore --list), storage archive integrity and .env backup permissions.
+- PostgreSQL custom dump readability (pg_restore --list), a full restore into an isolated disposable database with schema verification, storage archive extraction, byte-for-byte .env verification and backup permissions.
 - Fault injection of a failed migration, confirming the upgrade script exits unsuccessfully, retains its pre-upgrade backups and clears Laravel maintenance mode.
 
-These tests validate the scripted container deployment and failure recovery path. They do not claim a full database rollback after a partially applied migration or a successful production restore.
+These tests validate the scripted container deployment and failure recovery path. They do not claim a full database rollback after a partially applied migration or a successful production restore on the target ESXi host.
 
 ## Target-host acceptance — still required
 
