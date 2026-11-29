@@ -44,7 +44,7 @@ class GstReturnController extends Controller
         $from = Carbon::parse($data['period_from'])->startOfDay();
         $to = Carbon::parse($data['period_to'])->startOfDay();
         if ($from->day !== 1 || !$to->isLastOfMonth() || !$from->copy()->addMonthNoOverflow()->subDay()->isSameDay($to)) {
-            throw ValidationException::withMessages(['period_to' => 'Select a complete calendar month or quarter matching the filing frequency.']);
+            throw ValidationException::withMessages(['period_to' => 'The G1 return period must be one complete calendar month.']);
         }
          $company = Company::findOrFail($companyId);
         abort_unless($company->gst_registered, 422, 'The company must be marked GST registered before preparing a return.');
@@ -93,6 +93,7 @@ class GstReturnController extends Controller
             $summary['g1_line_8_input_gst_pgk'] = round($s['input_before_adjustments'] + $deferredImport, 2);
             $summary['g1_line_9_exempt_sales_input_adjustment_pgk'] = $exemptAdjustment;
             $summary['g1_line_10_private_use_input_adjustment_pgk'] = $privateAdjustment;
+            $summary['g1_line_11_total_input_adjustments_pgk'] = round($exemptAdjustment + $privateAdjustment, 2);
             $summary['g1_line_12_input_credits_pgk'] = $line12;
             $summary['g1_line_13_output_debits_pgk'] = $line13;
             $summary['g1_line_14_input_credits_pgk'] = $line12;
