@@ -164,4 +164,30 @@ final class WarehouseBinWorkflowTest extends TestCase
         $this->assertDatabaseHas('stock_bin_movements', ['reference_id' => $disposeCase->id, 'movement_type' => 'quarantine_dispose', 'quantity' => 1]);
     }
 
+    public function test_cycle_count_variance_requires_independent_approval_and_posts_once(): void
+    {
+        $company = Company::create(['name' => 'Cycle Count Co', 'is_active' => true]);
+        $branch = Branch::create(['company_id' => $company->id, 'code' => 'LAE', 'name' => 'Lae', 'is_active' => true]);
+        $warehouse = Warehouse::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'code' => 'WH-CC', 'name' => 'Cycle Count Warehouse', 'is_active' => true]);
+        $product = Product::create(['company_id' => $company->id, 'sku' => 'CC-SKU', 'name' => 'Cycle Count Product', 'unit' => 'each', 'standard_cost' => 5, 'selling_price' => 8, 'track_stock' => true, 'is_active' => true]);
+        $counter = User::create(['name' => 'Counter', 'email' => uniqid().'@example.test', 'password' => 'password']);
+        $approver = User::create(['name' => 'Count Approver', 'email' => uniqid().'@example.test', 'password' => 'password']);
+        foreach ([$counter, $approver] as $user) { $user->forceFill(['mfa_enabled_at' => now(), 'mfa_secret' => 'encrypted-test-secret'])->save(); $user->companies()->attach($company->id, ['role_code' => 'owner', 'is_active' => true]); }
+        $session = fn ($user) => ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 5, $counter->id, 'cycle_count_opening');
+        $this->actingAs($counter)->withSession($session($counter))->post(route('inventory.bins.store'), ['warehouse_id' => $warehouse->id, 'code' => 'CC-01', 'barcode' => 'CC-01-BAR', 'bin_type' => 'pick'])->assertRedirect()->assertSessionHasNoErrors();
+        $bin = DB::table('warehouse_bins')->where('barcode', 'CC-01-BAR')->first();
+        $this->actingAs($counter)->withSession($session($counter))->post(route('inventory.bins.putaway'), ['warehouse_bin_id' => $bin->id, 'product_id' => $product->id, 'quantity' => 6])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($counter)->withSession($session($counter))->post(route('inventory.bins.cycle-counts.store'), ['warehouse_bin_id' => $bin->id, 'product_id' => $product->id, 'counted_quantity' => 4, 'reason' => 'Monthly stocktake sheet 001'])->assertRedirect()->assertSessionHasNoErrors();
+        $count = DB::table('stock_bin_cycle_counts')->first();
+        $this->assertSame(10.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->actingAs($counter)->withSession($session($counter))->post(route('inventory.bins.cycle-counts.approve', $count->id), ['approval_notes' => 'Self approval'])->assertForbidden();
+        $this->actingAs($approver)->withSession($session($approver))->post(route('inventory.bins.cycle-counts.approve', $count->id), ['approval_notes' => 'Verified against signed count sheet'])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->assertDatabaseHas('stock_bin_cycle_counts', ['id' => $count->id, 'status' => 'approved', 'variance' => -2]);
+        $this->assertDatabaseHas('stock_bin_movements', ['reference_type' => 'bin_cycle_count', 'reference_id' => $count->id, 'movement_type' => 'cycle_count_out', 'quantity' => 2]);
+        $this->actingAs($approver)->withSession($session($approver))->post(route('inventory.bins.cycle-counts.approve', $count->id), ['approval_notes' => 'Duplicate'])->assertStatus(409);
+        $this->assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+    }
+
 }

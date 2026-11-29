@@ -134,3 +134,8 @@ Operational boundaries: inter-bin transfer workflows, directed replenishment/wav
 - Release and disposal require the separate inventory adjustment approval permission. The case creator cannot approve their own disposition. Release requires an active non-quarantine destination bin in the same warehouse.
 - Disposal posts an inventory adjustment-out through the existing valuation and general-ledger services and records the matching negative quarantine-bin movement. Case reason, resolution notes, creator, approver and timestamp are retained.
 - Resolution is locked and status-gated against duplicate posting. Cases cannot be resolved if the quarantine bin no longer holds the full case quantity.
+
+
+### Bin-level cycle counts
+
+Cycle counts capture expected and physical quantities for one product/bin. Variances remain pending until independently approved by a user with `inventory.adjust.approve`. Approval rechecks the bin snapshot, posts the corresponding inventory adjustment through the costing and GL pipeline, and records an append-only `cycle_count_in` or `cycle_count_out` movement. Repeated approvals are rejected; quarantine bins are excluded.

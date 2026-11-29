@@ -27,8 +27,8 @@ class WarehouseBinController extends Controller
         $products = Product::where('company_id', $companyId)->where('is_active', true)->where('track_stock', true)->orderBy('name')->get();
         $balances = DB::table('stock_bin_movements')
             ->where('company_id', $companyId)
-            ->selectRaw("warehouse_bin_id, product_id, SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END) AS on_hand")
-            ->groupBy('warehouse_bin_id', 'product_id')->havingRaw("SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END) > 0")
+            ->selectRaw("warehouse_bin_id, product_id, SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END) AS on_hand")
+            ->groupBy('warehouse_bin_id', 'product_id')->havingRaw("SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END) > 0")
             ->get();
         $balanceProducts = Product::whereIn('id', $balances->pluck('product_id')->unique())->get()->keyBy('id');
         $quarantineCases = DB::table('stock_quarantine_cases as qc')->join('products as p', 'p.id', '=', 'qc.product_id')
@@ -37,7 +37,8 @@ class WarehouseBinController extends Controller
             ->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))
             ->select('qc.*', 'p.sku', 'p.name as product_name', 'qb.code as quarantine_bin_code', 'w.code as warehouse_code')
             ->orderBy('qc.created_at')->get();
-        return view('inventory.bins.index', compact('warehouses', 'bins', 'products', 'balances', 'balanceProducts', 'quarantineCases'));
+         $cycleCounts = DB::table('stock_bin_cycle_counts as cc')->join('warehouse_bins as b', 'b.id', '=', 'cc.warehouse_bin_id')->join('warehouses as w', 'w.id', '=', 'cc.warehouse_id')->join('products as p', 'p.id', '=', 'cc.product_id')->where('cc.company_id', $companyId)->where('cc.status', 'pending')->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))->select('cc.*', 'b.code as bin_code', 'w.code as warehouse_code', 'p.sku', 'p.name as product_name')->orderBy('cc.counted_at')->get();
+        return view('inventory.bins.index', compact('warehouses', 'bins', 'products', 'balances', 'balanceProducts', 'quarantineCases', 'cycleCounts'));
     }
 
     public function store(Request $request)
@@ -81,7 +82,7 @@ class WarehouseBinController extends Controller
             $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $bin->warehouse_id, (int) $product->id);
             $allocated = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $bin->warehouse_id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $available = $warehouseOnHand - $allocated;
             if ((float) $data['quantity'] > $available + 0.0005) {
@@ -133,7 +134,7 @@ class WarehouseBinController extends Controller
             }
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $source->warehouse_id)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             if ((float) $data['quantity'] > $balance + 0.0005) {
                 throw ValidationException::withMessages(['quantity' => 'Transfer exceeds the source bin balance. Available: '.$balance.'.']);
@@ -178,7 +179,7 @@ class WarehouseBinController extends Controller
             $product = Product::where('company_id', $companyId)->where('is_active', true)->lockForUpdate()->findOrFail($data['product_id']);
             if (!$product->track_stock) throw ValidationException::withMessages(['product_id' => 'Stock tracking is disabled for this product.']);
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             $quantity = round((float) $data['quantity'], 3);
             if ($quantity > $balance + 0.0005) throw ValidationException::withMessages(['quantity' => 'Quarantine quantity exceeds source-bin stock. Available: '.$balance.'.']);
             $caseId = DB::table('stock_quarantine_cases')->insertGetId([
@@ -220,7 +221,7 @@ class WarehouseBinController extends Controller
             $hold = WarehouseBin::where('company_id', $companyId)->where('warehouse_id', $warehouse->id)->where('bin_type', 'quarantine')->where('is_active', true)->lockForUpdate()->findOrFail($case->quarantine_bin_id);
             $product = Product::where('company_id', $companyId)->lockForUpdate()->findOrFail($case->product_id); $quantity = (float) $case->quantity;
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $hold->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             if ($quantity > $balance + 0.0005) throw ValidationException::withMessages(['case' => 'The quarantine bin no longer contains the full case quantity. Reconcile the bin before disposition.']);
             $now = now();
             if ($action === 'release') {
@@ -254,6 +255,68 @@ class WarehouseBinController extends Controller
             ]);
         });
         return back()->with('status', $action === 'release' ? 'Quarantine stock released to a sellable bin after independent approval.' : 'Quarantine stock disposed and the inventory adjustment was posted.');
+    }
+
+
+    public function storeCycleCount(Request $request)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.manage');
+        $companyId = CompanyAuthorizer::activeCompanyId($request); $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'warehouse_bin_id' => ['required', 'integer', Rule::exists('warehouse_bins', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true))],
+            'product_id' => ['required', 'integer', Rule::exists('products', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->where('track_stock', true))],
+            'counted_quantity' => ['required', 'numeric', 'min:0', 'max:1000000'], 'reason' => ['required', 'string', 'max:1000'],
+        ]);
+        DB::transaction(function () use ($data, $companyId, $branchId, $request) {
+            $bin = WarehouseBin::where('company_id', $companyId)->where('is_active', true)
+                ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
+                ->lockForUpdate()->findOrFail($data['warehouse_bin_id']);
+            if ($bin->bin_type === 'quarantine') throw ValidationException::withMessages(['warehouse_bin_id' => 'Quarantine bins are reconciled through their controlled case workflow.']);
+            $product = Product::where('company_id', $companyId)->where('is_active', true)->lockForUpdate()->findOrFail($data['product_id']);
+            if (!$product->track_stock) throw ValidationException::withMessages(['product_id' => 'Stock tracking is disabled for this product.']);
+            $expected = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_id', $bin->warehouse_id)->where('warehouse_bin_id', $bin->id)->where('product_id', $product->id)
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+            DB::table('stock_bin_cycle_counts')->insert([
+                'company_id' => $companyId, 'warehouse_id' => $bin->warehouse_id, 'warehouse_bin_id' => $bin->id, 'product_id' => $product->id,
+                'count_number' => 'CC-' . now()->format('ymd') . '-' . strtoupper(bin2hex(random_bytes(3))),
+                'expected_quantity' => round($expected, 3), 'counted_quantity' => round((float) $data['counted_quantity'], 3),
+                'variance' => round((float) $data['counted_quantity'] - $expected, 3), 'reason' => $data['reason'],
+                'status' => 'pending', 'created_by' => $request->user()->id, 'counted_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        });
+        return back()->with('status', 'Cycle count captured. Variance is pending independent approval and has not changed stock or valuation.');
+    }
+
+    public function approveCycleCount(Request $request, int $count)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.adjust.approve');
+        $companyId = CompanyAuthorizer::activeCompanyId($request); $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate(['approval_notes' => ['required', 'string', 'max:1000']]);
+        DB::transaction(function () use ($request, $count, $companyId, $branchId, $data) {
+            $record = DB::table('stock_bin_cycle_counts')->where('company_id', $companyId)->where('id', $count)->lockForUpdate()->first();
+            abort_unless($record, 404); abort_unless($record->status === 'pending', 409, 'This cycle count has already been resolved.');
+            abort_if((int) $record->created_by === (int) $request->user()->id, 403, 'The counter cannot approve their own cycle count.');
+            $bin = WarehouseBin::where('company_id', $companyId)->where('is_active', true)
+                ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
+                ->lockForUpdate()->findOrFail($record->warehouse_bin_id);
+            if ($bin->bin_type === 'quarantine') abort(409, 'Quarantine bins cannot be cycle-count adjusted.');
+            $product = Product::where('company_id', $companyId)->lockForUpdate()->findOrFail($record->product_id);
+            $current = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $bin->id)->where('product_id', $product->id)
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+            if (abs($current - (float) $record->expected_quantity) > 0.0005) throw ValidationException::withMessages(['count' => 'Bin stock changed after the count was captured. Perform a fresh physical count.']);
+            $variance = round((float) $record->counted_quantity - $current, 3);
+            if (abs($variance) > 0.0005) {
+                InventoryLedger::record($companyId, (int) $bin->warehouse_id, (int) $product->id, $variance > 0 ? 'adjustment_in' : 'adjustment_out', abs($variance), (float) ($product->standard_cost ?? 0), (int) $request->user()->id, 'bin_cycle_count', $count, $data['approval_notes']);
+                DB::table('stock_bin_movements')->insert([
+                    'company_id' => $companyId, 'warehouse_id' => $bin->warehouse_id, 'warehouse_bin_id' => $bin->id, 'product_id' => $product->id,
+                    'movement_type' => $variance > 0 ? 'cycle_count_in' : 'cycle_count_out', 'quantity' => abs($variance),
+                    'reference_type' => 'bin_cycle_count', 'reference_id' => $count, 'created_by' => $request->user()->id,
+                    'occurred_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+            DB::table('stock_bin_cycle_counts')->where('id', $count)->update(['status' => 'approved', 'approved_by' => $request->user()->id, 'approval_notes' => $data['approval_notes'], 'approved_at' => now(), 'updated_at' => now()]);
+        });
+        return back()->with('status', 'Cycle count approved. Variance and inventory valuation posting recorded.');
     }
 
 }

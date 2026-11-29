@@ -74,6 +74,8 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/inventory/bins/quarantine', [WarehouseBinController::class, 'quarantine'])->name('inventory.bins.quarantine');
     Route::post('/inventory/bins/quarantine/{case}/release', [WarehouseBinController::class, 'releaseQuarantine'])->name('inventory.bins.quarantine.release');
     Route::post('/inventory/bins/quarantine/{case}/dispose', [WarehouseBinController::class, 'disposeQuarantine'])->name('inventory.bins.quarantine.dispose');
+    Route::post('/inventory/bins/cycle-counts', [WarehouseBinController::class, 'storeCycleCount'])->name('inventory.bins.cycle-counts.store');
+    Route::post('/inventory/bins/cycle-counts/{count}/approve', [WarehouseBinController::class, 'approveCycleCount'])->name('inventory.bins.cycle-counts.approve');
     Route::get('/inventory/movements', [StockMovementController::class, 'index'])->name('inventory.movements.index');
     Route::get('/inventory/counts', [StockCountController::class, 'index'])->name('inventory.counts.index');
     Route::post('/inventory/counts', [StockCountController::class, 'store'])->name('inventory.counts.store');
