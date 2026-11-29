@@ -56,6 +56,9 @@ class GstReturnController extends Controller
             if ($section65aCredit > 0 && blank($data['section65a_reference'] ?? null)) {
                 throw ValidationException::withMessages(['section65a_reference' => 'Record the supporting IRC withholding certificate or reference for a Section 65A credit.']);
             }
+            $summary = $s['summary'];
+            $summary['section65a_credit_allowable_pgk'] = $section65aCredit;
+            $summary['net_payable_pgk'] = round($s['output'] - $s['input'] - $section65aCredit, 2);
             DB::table('gst_returns')->insert([
                 'company_id' => $companyId, 'branch_id' => $branchId, 'scope_key' => $branchId ? 'branch:'.$branchId : 'company',
                 'period_from' => $from->toDateString(), 'period_to' => $to->toDateString(),
@@ -67,7 +70,7 @@ class GstReturnController extends Controller
                 'output_difference' => $s['output_diff'], 'input_difference' => $s['input_diff'],
                 'reconciliation_status' => $s['status'],
                 'supporting_schedule' => json_encode($s['schedule'], JSON_THROW_ON_ERROR),
-                'summary_snapshot' => json_encode($s['summary'], JSON_THROW_ON_ERROR),
+                'summary_snapshot' => json_encode($summary, JSON_THROW_ON_ERROR),
                 'status' => 'draft', 'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
         });
