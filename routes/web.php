@@ -6,6 +6,7 @@ use App\Http\Controllers\CompanyAdministrationController;
 use App\Http\Controllers\CompanyInvitationController;
 use App\Http\Controllers\FinanceController;
 use App\Http\Controllers\SalesOrderController;
+use App\Http\Controllers\SalesDispatchController;
 use App\Http\Controllers\CustomerSalesReturnController;
 use App\Http\Controllers\PosSessionController;
 use App\Http\Controllers\PosRefundController;
@@ -162,6 +163,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/orders/{order}/approve', [SalesOrderController::class, 'approve'])->name('sales.orders.approve');
     Route::post('/sales/orders/{order}/fulfill', [SalesOrderController::class, 'fulfill'])->name('sales.orders.fulfill');
     Route::post('/sales/orders/{order}/cancel', [SalesOrderController::class, 'cancel'])->name('sales.orders.cancel');
+    Route::post('/sales/orders/{order}/dispatches', [SalesDispatchController::class, 'store'])->name('sales.dispatches.store');
+    Route::post('/sales/dispatches/{dispatch}/dispatch', [SalesDispatchController::class, 'dispatch'])->name('sales.dispatches.dispatch');
+    Route::post('/sales/dispatches/{dispatch}/pod', [SalesDispatchController::class, 'pod'])->name('sales.dispatches.pod');
     Route::get('/finance/receipts', [CustomerReceiptController::class, 'index'])->name('finance.receipts.index');
     Route::post('/finance/receipts', [CustomerReceiptController::class, 'store'])->name('finance.receipts.store');
     Route::post('/finance/receipts/{receipt}/post', [CustomerReceiptController::class, 'post'])->name('finance.receipts.post');
