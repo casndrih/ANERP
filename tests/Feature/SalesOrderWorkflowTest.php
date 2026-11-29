@@ -151,6 +151,8 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.dispatches.scan', $dispatch->id), [
                 'scan_code' => $product->sku, 'quantity' => 0.01,
             ])->assertSessionHasErrors('scan_code');
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
         $invoiceId = $order->refresh()->customer_invoice_id;
         $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
             ->post(route('finance.invoices.post', $invoiceId))->assertSessionHasErrors('invoice');
