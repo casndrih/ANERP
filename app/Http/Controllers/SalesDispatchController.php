@@ -176,21 +176,6 @@ class SalesDispatchController extends Controller
                 }
             }
 
-            $pickedBins = DB::table('sales_dispatch_pick_scans')
-                ->where('sales_dispatch_id', $manifest->id)->whereNotNull('warehouse_bin_id')
-                ->selectRaw('warehouse_bin_id, product_id, SUM(quantity) AS quantity')
-                ->groupBy('warehouse_bin_id', 'product_id')->get();
-            foreach ($pickedBins as $pickedBin) {
-                DB::table('stock_bin_movements')->insert([
-                    'company_id' => $companyId, 'warehouse_id' => $order->warehouse_id,
-                    'warehouse_bin_id' => $pickedBin->warehouse_bin_id, 'product_id' => $pickedBin->product_id,
-                    'movement_type' => 'dispatch_complete', 'quantity' => $pickedBin->quantity,
-                    'reference_type' => 'sales_dispatch', 'reference_id' => $manifest->id,
-                    'created_by' => $request->user()->id, 'occurred_at' => now(),
-                    'created_at' => now(), 'updated_at' => now(),
-                ]);
-            }
-
             foreach ($manifest->lines as $line) {
                 InventoryLedger::record(
                     $companyId,
