@@ -27,8 +27,6 @@ class CustomerStatementController extends Controller
         $invoices = CustomerInvoice::query()->where('company_id', $companyId)
             ->where('customer_id', $account->id)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
-            ->when($period['from'] ?? null, fn ($q, $date) => $q->whereDate('invoice_date', '>=', $date))
-            ->when($period['to'] ?? null, fn ($q, $date) => $q->whereDate('invoice_date', '<=', $date))
             ->get(['id', 'invoice_number', 'invoice_date', 'description', 'amount', 'currency']);
 
         $receipts = DB::table('customer_receipt_allocations')
@@ -39,8 +37,6 @@ class CustomerStatementController extends Controller
             ->where('customer_invoices.customer_id', $account->id)
             ->where('customer_receipts.status', 'posted')
             ->when($branchId, fn ($q) => $q->where('customer_receipts.branch_id', $branchId))
-            ->when($period['from'] ?? null, fn ($q, $date) => $q->whereDate('customer_receipts.receipt_date', '>=', $date))
-            ->when($period['to'] ?? null, fn ($q, $date) => $q->whereDate('customer_receipts.receipt_date', '<=', $date))
             ->get([
                 'customer_receipts.id', 'customer_receipts.receipt_number',
                 'customer_receipts.receipt_date', 'customer_receipts.description',
@@ -50,8 +46,6 @@ class CustomerStatementController extends Controller
         $credits = CustomerCreditNote::query()->where('company_id', $companyId)
             ->where('customer_id', $account->id)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
-            ->when($period['from'] ?? null, fn ($q, $date) => $q->whereDate('credit_note_date', '>=', $date))
-            ->when($period['to'] ?? null, fn ($q, $date) => $q->whereDate('credit_note_date', '<=', $date))
             ->get(['credit_note_number', 'credit_note_date', 'description', 'amount', 'currency']);
 
         $entries = collect();
@@ -78,7 +72,13 @@ class CustomerStatementController extends Controller
         }
 
         $entries = $entries->sortBy(['date', 'reference'])->values();
-        $opening = 0.0;
+        $opening = $period['from'] ?? null
+            ? round((float) $entries->filter(fn ($entry) => $entry['date'] < $period['from'])->sum(fn ($entry) => $entry['debit'] - $entry['credit']), 2)
+            : 0.0;
+        $entries = $entries
+            ->when($period['from'] ?? null, fn ($rows, $date) => $rows->filter(fn ($entry) => $entry['date'] >= $date))
+            ->when($period['to'] ?? null, fn ($rows, $date) => $rows->filter(fn ($entry) => $entry['date'] <= $date))
+            ->values();
         $balance = $opening;
         foreach ($entries as $index => $entry) {
             $balance = round($balance + $entry['debit'] - $entry['credit'], 2);
@@ -86,7 +86,7 @@ class CustomerStatementController extends Controller
         }
 
         $filename = 'customer-statement-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $account->code) . '.csv';
-        return response()->streamDownload(function () use ($account, $entries, $period, $balance) {
+        return response()->streamDownload(function () use ($account, $entries, $period, $opening, $balance) {
             $out = fopen('php://output', 'w');
             fputcsv($out, ['ANERP Customer Statement']);
             fputcsv($out, ['Customer', $account->code . ' - ' . $account->name]);
@@ -95,6 +95,7 @@ class CustomerStatementController extends Controller
             fputcsv($out, ['Period to', $period['to'] ?? 'Current']);
             fputcsv($out, []);
             fputcsv($out, ['Date', 'Reference', 'Transaction', 'Description', 'Debit (PGK)', 'Credit (PGK)', 'Balance (PGK)']);
+            fputcsv($out, ['', '', 'Opening balance', '', '', '', number_format($opening, 2, '.', '')]);
             foreach ($entries as $entry) {
                 fputcsv($out, [
                     $entry['date'], $entry['reference'], $entry['type'], $entry['description'],
