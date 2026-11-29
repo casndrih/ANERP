@@ -98,12 +98,21 @@ class SalesDispatchController extends Controller
                 if (!$bin) throw ValidationException::withMessages(['bin_barcode' => 'The scanned bin is unknown, inactive, or not a picking bin for this warehouse.']);
             }
 
-            $line = $manifest->lines->first(function ($candidate) use ($data) {
-                return $candidate->orderLine?->product?->sku === $data['scan_code']
+            $matchedProductId = DB::table('product_barcodes')
+                ->where('company_id', $companyId)->where('barcode', trim($data['scan_code']))
+                ->value('product_id');
+            if (!$matchedProductId) {
+                $matchedProductId = DB::table('products')->where('company_id', $companyId)
+                    ->where(function ($query) use ($data) {
+                        $query->where('sku', trim($data['scan_code']))->orWhere('barcode', trim($data['scan_code']));
+                    })->value('id');
+            }
+            $line = $matchedProductId ? $manifest->lines->first(function ($candidate) use ($matchedProductId) {
+                return (int) $candidate->orderLine?->product_id === (int) $matchedProductId
                     && (float) $candidate->picked_quantity < (float) $candidate->quantity - 0.0005;
-            });
+            }) : null;
             if (!$line) {
-                throw ValidationException::withMessages(['scan_code' => 'This SKU is not on the manifest or its required quantity has already been picked.']);
+                throw ValidationException::withMessages(['scan_code' => 'This SKU / barcode is not on the manifest or its required quantity has already been picked.']);
             }
 
             $newPicked = round((float) $line->picked_quantity + (float) $data['quantity'], 3);

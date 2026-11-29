@@ -59,7 +59,7 @@ final class SalesOrderWorkflowTest extends TestCase
         $dispatchForOrder = \App\Models\SalesDispatch::where('dispatch_number', 'DN-SO-001')->firstOrFail();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.scan', $dispatchForOrder->id), [
-                'scan_code' => $product->sku, 'quantity' => 2,
+                'scan_code' => '4006381333931', 'quantity' => 2,
             ])->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatchForOrder->id))
@@ -296,6 +296,29 @@ final class SalesOrderWorkflowTest extends TestCase
             ->get(route('sales.dispatches.pod-evidence',[$dispatch->id,999999]))->assertNotFound();
     }
 
+    public function test_product_barcode_aliases_are_company_unique_and_gtin_check_digits_are_validated(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator] = array_slice($this->fixture(), 0, 6);
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))->post(route('inventory.products.store'), [
+            'sku'=>'SKU-BARCODE-NEW','name'=>'Barcode Test Item','barcode'=>'4006381333931',
+            'barcode_aliases'=>"CASE-001\n4006381333931",'unit'=>'each','standard_cost'=>2,'selling_price'=>4,'track_stock'=>1,
+        ])->assertSessionHasErrors('barcode_aliases');
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))->post(route('inventory.products.store'), [
+            'sku'=>'SKU-BARCODE-NEW','name'=>'Barcode Test Item','barcode'=>'4006381333931',
+            'barcode_aliases'=>"CASE-001\nCASE-002",'unit'=>'each','standard_cost'=>2,'selling_price'=>4,'track_stock'=>1,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $created=Product::where('company_id',$company->id)->where('sku','SKU-BARCODE-NEW')->firstOrFail();
+        $this->assertDatabaseHas('product_barcodes',['company_id'=>$company->id,'product_id'=>$created->id,'barcode'=>'4006381333931','barcode_type'=>'primary']);
+        $this->assertDatabaseHas('product_barcodes',['company_id'=>$company->id,'product_id'=>$created->id,'barcode'=>'CASE-001','barcode_type'=>'alias']);
+        $this->assertDatabaseHas('product_barcodes',['company_id'=>$company->id,'product_id'=>$created->id,'barcode'=>'CASE-002','barcode_type'=>'alias']);
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('inventory.products.store'), [
+            'sku'=>'SKU-BARCODE-DUP','name'=>'Duplicate Barcode Item','barcode_aliases'=>'CASE-001','unit'=>'each','standard_cost'=>2,'selling_price'=>4,
+        ])->assertSessionHasErrors('barcode_aliases');
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))->post(route('inventory.products.store'), [
+            'sku'=>'SKU-BARCODE-BAD-GTIN','name'=>'Invalid GTIN','barcode'=>'4006381333932','unit'=>'each','standard_cost'=>2,'selling_price'=>4,
+        ])->assertSessionHasErrors('barcode_aliases');
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Sales Workflow Co', 'is_active' => true, 'gst_registered' => true, 'gst_registration_number' => 'GST-CO-100']);
@@ -304,7 +327,7 @@ final class SalesOrderWorkflowTest extends TestCase
         $customer = Customer::create(['company_id' => $company->id, 'code' => 'CUST-SALES', 'name' => 'Sales Customer', 'is_active' => true]);
         $product = Product::create([
             'company_id' => $company->id, 'sku' => 'SKU-SALES', 'name' => 'Test Product',
-            'unit' => 'each', 'standard_cost' => 3, 'selling_price' => 100, 'track_stock' => true, 'is_active' => true,
+            'unit' => 'each', 'standard_cost' => 3, 'selling_price' => 100, 'track_stock' => true, 'is_active' => true, 'barcode' => '4006381333931',
         ]);
         $creator = $this->owner($company, 'sales-creator');
         $approver = $this->owner($company, 'sales-approver');
