@@ -81,6 +81,18 @@ jobs:
           docker compose exec -T db pg_restore --list < "$DB_BACKUP"
           tar -tzf "$STORAGE_BACKUP" >/dev/null
           test "$(stat -c '%a' "$ENV_BACKUP")" = "600"
+          cmp .env "$ENV_BACKUP"
+          # Restore the database backup into an isolated disposable database and verify its schema.
+          DB_USER="$(grep '^POSTGRES_USER=' .env | cut -d= -f2-)"
+          RESTORE_DB="anerp_restore_drill"
+          docker compose exec -T db createdb -U "$DB_USER" "$RESTORE_DB"
+          docker compose exec -T db pg_restore --no-owner --role "$DB_USER" -d "$RESTORE_DB" < "$DB_BACKUP"
+          RESTORED_MIGRATIONS="$(docker compose exec -T db psql -U "$DB_USER" -d "$RESTORE_DB" -Atqc 'SELECT COUNT(*) FROM migrations')"
+          test "$RESTORED_MIGRATIONS" -gt 0
+          docker compose exec -T db dropdb -U "$DB_USER" "$RESTORE_DB"
+          mkdir -p "$RUNNER_TEMP/anerp-storage-restore"
+          tar -xzf "$STORAGE_BACKUP" -C "$RUNNER_TEMP/anerp-storage-restore"
+          test -d "$RUNNER_TEMP/anerp-storage-restore/framework"
           bash deploy/tests/upgrade-failure-recovery.sh
           docker compose exec -T app php artisan migrate:status
           docker compose ps
