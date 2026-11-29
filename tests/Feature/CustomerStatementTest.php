@@ -1,18 +1,18 @@
 <?php
 
-namespace Tests\\Feature;
+namespace Tests\Feature;
 
-use App\\Models\\Account;
-use App\\Models\\BankAccount;
-use App\\Models\\Branch;
-use App\\Models\\Company;
-use App\\Models\\Customer;
-use App\\Models\\CustomerInvoice;
-use App\\Models\\CustomerReceipt;
-use App\\Models\\User;
-use Illuminate\\Foundation\\Testing\\RefreshDatabase;
-use Illuminate\\Support\\Facades\\DB;
-use Tests\\TestCase;
+use App\Models\Account;
+use App\Models\BankAccount;
+use App\Models\Branch;
+use App\Models\Company;
+use App\Models\Customer;
+use App\Models\CustomerInvoice;
+use App\Models\CustomerReceipt;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
 
 final class CustomerStatementTest extends TestCase
 {
