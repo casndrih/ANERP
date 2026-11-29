@@ -15,8 +15,8 @@
 <tr class="border-b"><td class="p-3">Eligible input purchases (net)</td><td class="p-3 text-right">K {{ number_format($eligiblePurchases,2) }}</td></tr>
 <tr class="border-b"><td class="p-3">Input tax credits recorded</td><td class="p-3 text-right">K {{ number_format($inputCredits,2) }}</td></tr>
 <tr class="border-b"><td class="p-3">Net GST before Section 65A remittances</td><td class="p-3 text-right">K {{ number_format($netGstBeforeSection65A,2) }}</td></tr>
-<tr class="border-b"><td class="p-3">Section 65A GST remitted to IRC</td><td class="p-3 text-right">K {{ number_format($section65aRemittances,2) }}</td></tr>
-<tr class="font-semibold"><td class="p-3">Net GST payable / (refundable) after Section 65A</td><td class="p-3 text-right">K {{ number_format($netGst,2) }}</td></tr>
+<tr class="border-b"><td class="p-3">Supplier GST withheld and remitted under G2 (separate obligation)</td><td class="p-3 text-right">K {{ number_format($section65aRemittances,2) }}</td></tr>
+<tr class="font-semibold"><td class="p-3">G1 GST payable / (refundable) before any allowable line 16 credit</td><td class="p-3 text-right">K {{ number_format($netGst,2) }}</td></tr>
 </tbody></table></section>
 <div class="rounded-xl bg-amber-50 p-4 text-sm text-amber-900"><b>Not an official GST return.</b> This management summary covers posted domestic customer invoices, debit notes and credit notes, eligible supplier bills, supplier credit notes and supplier stock returns. Section 65A remittances are shown separately. It excludes import GST, private-use adjustments, exempt-sale input-credit apportionment, customer GST withholding received and tax-agent adjustments. This is not an official G1/G2/G4/G5/G6 filing. Reconcile the return and applicable withholding schedules with the written IRC notice and current instructions before lodging.</div>
 </main></body></html>
