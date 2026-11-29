@@ -75,7 +75,7 @@ class WarehouseBinController extends Controller
             $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $bin->warehouse_id, (int) $product->id);
             $allocated = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $bin->warehouse_id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type = 'transfer_out' THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $available = $warehouseOnHand - $allocated;
             if ((float) $data['quantity'] > $available + 0.0005) {
