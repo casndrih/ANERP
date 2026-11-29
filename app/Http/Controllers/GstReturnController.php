@@ -51,7 +51,7 @@ class GstReturnController extends Controller
             }
             $s = $this->calculate($companyId, $branchId, $from, $to);
             DB::table('gst_returns')->insert([
-                'company_id' => $companyId, 'branch_id' => $branchId,
+                'company_id' => $companyId, 'branch_id' => $branchId, 'scope_key' => $branchId ? 'branch:'.$branchId : 'company',
                 'period_from' => $from->toDateString(), 'period_to' => $to->toDateString(),
                 'frequency' => $data['frequency'], 'due_date' => $to->copy()->addMonthNoOverflow()->day(21)->toDateString(),
                 'output_gst' => $s['output'], 'input_gst' => $s['input'], 'section65a_remittances' => $s['section65a'],
