@@ -63,6 +63,10 @@ class SendCustomerOverdueReminders extends Command
                     ->where('customer_receipts.receipt_date', '<=', $date)
                     ->where('customer_receipt_allocations.customer_invoice_id', $invoice->id)
                     ->sum('customer_receipt_allocations.amount');
+                $withheld = (float) DB::table('customer_gst_withholding_certificates')
+                    ->where('company_id', $customer->company_id)->where('customer_id', $customer->id)
+                    ->where('customer_invoice_id', $invoice->id)->where('status', 'verified')
+                    ->whereDate('withholding_date', '<=', $date)->sum('withheld_amount');
                 $credits = (float) DB::table('customer_credit_notes')
                     ->where('company_id', $customer->company_id)
                     ->where('customer_id', $customer->id)
@@ -72,7 +76,7 @@ class SendCustomerOverdueReminders extends Command
                     ->sum('amount');
                 return [
                     'invoice' => $invoice,
-                    'balance' => round((float) $invoice->amount - $paid - $credits, 2),
+                    'balance' => round((float) $invoice->amount - $paid - $credits - $withheld, 2),
                 ];
             })->filter(fn (array $row) => $row['balance'] > 0.009)->values();
 

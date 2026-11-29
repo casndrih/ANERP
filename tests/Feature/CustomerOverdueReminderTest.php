@@ -42,6 +42,26 @@ final class CustomerOverdueReminderTest extends TestCase
             ->where('company_id', $company->id)->where('customer_id', $customer->id)->count());
     }
 
+    public function test_verified_section65a_withholding_reduces_overdue_reminder_balance(): void
+    {
+        [$company, $customer, $invoice] = $this->fixture();
+        DB::table('customer_gst_withholding_certificates')->insert([
+            'company_id' => $company->id, 'customer_id' => $customer->id,
+            'customer_invoice_id' => $invoice->id, 'certificate_number' => 'REM-S65A-001',
+            'withholding_date' => '2026-11-25', 'withheld_amount' => 50,
+            'evidence_reference' => 'certificate.pdf', 'status' => 'verified',
+            'created_by' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        Mail::shouldReceive('raw')->once()->withArgs(function (string $body): bool {
+            return str_contains($body, 'PGK 75.00') && !str_contains($body, 'PGK 125.00');
+        })->andReturnNull();
+        Artisan::call('anerp:send-overdue-reminders', ['--date' => '2026-11-29']);
+        $this->assertDatabaseHas('customer_statement_reminders', [
+            'company_id' => $company->id, 'customer_id' => $customer->id,
+            'overdue_amount' => 75, 'status' => 'sent',
+        ]);
+    }
+
     public function test_reminders_are_opt_in_and_disabled_customers_are_not_contacted(): void
     {
         [$company, $customer] = $this->fixture(false);
