@@ -24,9 +24,9 @@
 ## Item-level sales returns
 - Posted sales-order invoices support draft item-level returns with per-line quantity, condition (resellable/damaged/defective), return reason and receiving warehouse.
 - Draft returns reserve invoice-line quantities and gross credit value; cancellation releases those reservations. Posting rechecks remaining quantities and value under locks.
-- Resellable goods create a customer-return stock movement using the original issue movement's weighted unit cost. Inventory value is restored and cost of goods sold is credited. Damaged/defective goods are recorded as received but are not added to sellable on-hand stock.
+- Resellable goods create a customer-return stock movement using the combined quantity and carrying value of all original sales issue movements for that product/order, supporting split fulfilment. The contributing source movement IDs are retained on each return line. Inventory value is restored and cost of goods sold is credited. Damaged/defective goods are recorded as received but are not added to sellable on-hand stock.
 - Posting creates a GST-adjusted customer credit note, reverses revenue and output GST, reduces open AR, and credits customer deposits for any amount exceeding the invoice's remaining receivable. Maker-checker prevents the return creator from posting.
-- Current valuation limitation: where a FIFO issue consumed multiple cost layers, a partial return uses the original issue movement's weighted unit cost; exact per-layer consumption restoration is still outstanding and requires layer-allocation provenance.
+- Current valuation limitation: where a FIFO issue consumed multiple cost layers, a partial return uses the blended carrying cost across the original issue movements; exact per-layer consumption restoration is still outstanding and requires issue-to-layer allocation provenance. Damaged/defective goods are recorded on the return document but are excluded from sellable on-hand and inventory valuation; a dedicated quarantine/non-sellable stock ledger is still required for full physical disposition tracking.
 
 ## POS cash refunds and transaction voids
 - Cash refunds are linked to a posted item-level sales-return credit note and the original POS cash transaction. The amount is capped by both the unrefunded customer-deposit balance and the remaining value of the original POS cash sale.
@@ -73,7 +73,7 @@ The K20 remains a customer liability until allocated or refunded through a separ
 - Verify receipt posting creates a bank transaction and balanced journal.
 - Verify branch and tenant isolation for receipt creation, posting, invoice allocation and reports.
 - Verify supplier payments cannot allocate to another supplier/company/branch, cannot over-settle bills, require an independent poster, create a balanced AP/bank journal and reduce AP ageing only after posting.
-- Verify item-level sales returns cannot exceed invoice-line quantities or previously uncredited invoice value, including competing drafts.
+- Verify item-level sales returns cannot exceed invoice-line quantities, total original fulfilled quantities across split issue movements, or previously uncredited invoice value, including competing drafts; verify resellable return cost and GST/revenue/AR journals.
 - Verify POS refunds are limited by both the source credit note's unrefunded deposit and the original POS sale amount, use maker-checker, post a balanced deposit/cash journal and reduce expected till cash.
 - Verify POS voids reopen AR, reverse the customer receipt, post a balanced cash/AR journal and outgoing bank transaction, and are blocked by later receipts, credits, returns or refunds.
 - Verify till closing expected cash includes cash sales less posted refunds and void cash-outs.
