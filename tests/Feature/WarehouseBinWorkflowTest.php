@@ -111,4 +111,57 @@ final class WarehouseBinWorkflowTest extends TestCase
         ])->assertSessionHasErrors('quantity');
     }
 
+
+    public function test_quarantine_requires_independent_disposition_and_posts_only_real_disposal(): void
+    {
+        $company = Company::create(['name' => 'Quarantine Co', 'is_active' => true]);
+        $branch = Branch::create(['company_id' => $company->id, 'code' => 'LAE', 'name' => 'Lae', 'is_active' => true]);
+        $warehouse = Warehouse::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'code' => 'WH-Q', 'name' => 'Quarantine Warehouse', 'is_active' => true]);
+        $product = Product::create(['company_id' => $company->id, 'sku' => 'Q-SKU', 'name' => 'Quarantine Product', 'unit' => 'each', 'standard_cost' => 5, 'selling_price' => 8, 'track_stock' => true, 'is_active' => true]);
+        $manager = User::create(['name' => 'Quarantine Manager', 'email' => uniqid().'@example.test', 'password' => 'password']);
+        $approver = User::create(['name' => 'Quarantine Approver', 'email' => uniqid().'@example.test', 'password' => 'password']);
+        foreach ([$manager, $approver] as $user) {
+            $user->forceFill(['mfa_enabled_at' => now(), 'mfa_secret' => 'encrypted-test-secret'])->save();
+            $user->companies()->attach($company->id, ['role_code' => 'owner', 'is_active' => true]);
+        }
+        $session = fn ($user) => ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 8, 5, $manager->id, 'quarantine_opening');
+        foreach ([['PICK-Q', 'PICK-Q-BAR', 'pick'], ['HOLD-Q', 'HOLD-Q-BAR', 'quarantine'], ['PICK-R', 'PICK-R-BAR', 'reserve']] as [$code, $barcode, $type]) {
+            $this->actingAs($manager)->withSession($session($manager))->post(route('inventory.bins.store'), [
+                'warehouse_id' => $warehouse->id, 'code' => $code, 'barcode' => $barcode, 'bin_type' => $type,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $source = DB::table('warehouse_bins')->where('barcode', 'PICK-Q-BAR')->first();
+        $hold = DB::table('warehouse_bins')->where('barcode', 'HOLD-Q-BAR')->first();
+        $releaseBin = DB::table('warehouse_bins')->where('barcode', 'PICK-R-BAR')->first();
+        $this->actingAs($manager)->withSession($session($manager))->post(route('inventory.bins.putaway'), [
+            'warehouse_bin_id' => $source->id, 'product_id' => $product->id, 'quantity' => 5,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($manager)->withSession($session($manager))->post(route('inventory.bins.quarantine'), [
+            'source_bin_id' => $source->id, 'quarantine_bin_id' => $hold->id, 'product_id' => $product->id,
+            'quantity' => 2, 'reason' => 'Damaged packaging pending inspection',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $case = DB::table('stock_quarantine_cases')->first();
+        $this->assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->actingAs($manager)->withSession($session($manager))->post(route('inventory.bins.quarantine.release', $case->id), [
+            'destination_bin_id' => $releaseBin->id, 'resolution_notes' => 'Creator cannot approve own case',
+        ])->assertForbidden();
+        $this->actingAs($approver)->withSession($session($approver))->post(route('inventory.bins.quarantine.release', $case->id), [
+            'destination_bin_id' => $releaseBin->id, 'resolution_notes' => 'Inspection passed',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('stock_quarantine_cases', ['id' => $case->id, 'status' => 'released']);
+        $this->assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->actingAs($manager)->withSession($session($manager))->post(route('inventory.bins.quarantine'), [
+            'source_bin_id' => $source->id, 'quarantine_bin_id' => $hold->id, 'product_id' => $product->id,
+            'quantity' => 1, 'reason' => 'Contamination confirmed',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $disposeCase = DB::table('stock_quarantine_cases')->where('status', 'open')->first();
+        $this->actingAs($approver)->withSession($session($approver))->post(route('inventory.bins.quarantine.dispose', $disposeCase->id), [
+            'resolution_notes' => 'Disposed under approved waste procedure',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('stock_quarantine_cases', ['id' => $disposeCase->id, 'status' => 'disposed']);
+        $this->assertSame(7.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->assertDatabaseHas('stock_bin_movements', ['reference_id' => $disposeCase->id, 'movement_type' => 'quarantine_dispose', 'quantity' => 1]);
+    }
+
 }

@@ -125,3 +125,12 @@ Operational boundaries: inter-bin transfer workflows, directed replenishment/wav
 - Transfers cannot cross warehouse boundaries; use the existing warehouse stock-transfer workflow for that. Quarantine bins are excluded from ordinary transfers and require a dedicated controlled disposition/release workflow.
 - Inter-bin transfers do not change warehouse on-hand, inventory valuation or general-ledger balances. Bin balances are derived from the movement ledger.
 - Automated coverage verifies source and destination balances, unchanged warehouse stock and rejection of transfers exceeding the source bin balance.
+
+
+### Controlled quarantine, release and disposal
+
+- Inventory managers move stock from an active pick/reserve bin into an active quarantine bin in the same warehouse. Paired append-only movements retain the case reference.
+- Quarantine intake does not change warehouse on-hand or valuation. Quarantined stock is excluded from normal picking and ordinary inter-bin transfers.
+- Release and disposal require the separate inventory adjustment approval permission. The case creator cannot approve their own disposition. Release requires an active non-quarantine destination bin in the same warehouse.
+- Disposal posts an inventory adjustment-out through the existing valuation and general-ledger services and records the matching negative quarantine-bin movement. Case reason, resolution notes, creator, approver and timestamp are retained.
+- Resolution is locked and status-gated against duplicate posting. Cases cannot be resolved if the quarantine bin no longer holds the full case quantity.
