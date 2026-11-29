@@ -215,7 +215,8 @@ class CustomerReceiptController extends Controller
             if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'The linked bank ledger must be denominated in PGK.']);
             $allocations = CustomerReceiptAllocation::where('customer_receipt_id', $document->id)->lockForUpdate()->get();
             $allocated = round((float) $allocations->sum('amount'), 2);
-            if ($allocated - (float) $document->amount > 0.009) {
+            $allocatedCashBase = round((float) $allocations->sum('receipt_base_amount'), 2);
+            if ($allocatedCashBase - (float) $document->amount > 0.009) {
                 throw ValidationException::withMessages(['receipt' => 'Allocated value exceeds the receipt total.']);
             }
 
@@ -263,7 +264,6 @@ class CustomerReceiptController extends Controller
                 throw ValidationException::withMessages(['receipt' => 'Chart account 2500 must be a credit-normal liability account.']);
             }
 
-            $allocatedCashBase = round((float) $allocations->sum('receipt_base_amount'), 2);
             $unallocated = round((float) $document->amount - $allocatedCashBase, 2);
             $fxDifference = round((float) $allocations->sum('fx_difference'), 2);
             $journal = JournalEntry::create([
