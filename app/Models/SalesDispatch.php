@@ -17,4 +17,5 @@ class SalesDispatch extends Model
 
     public function order(): BelongsTo { return $this->belongsTo(SalesOrder::class, 'sales_order_id'); }
     public function lines(): HasMany { return $this->hasMany(SalesDispatchLine::class); }
+    public function podAttachments(): HasMany { return $this->hasMany(SalesDispatchPodAttachment::class); }
 }

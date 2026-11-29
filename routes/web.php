@@ -207,6 +207,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/dispatches/{dispatch}/scans', [SalesDispatchController::class, 'scan'])->name('sales.dispatches.scan');
     Route::post('/sales/dispatches/{dispatch}/dispatch', [SalesDispatchController::class, 'dispatch'])->name('sales.dispatches.dispatch');
     Route::post('/sales/dispatches/{dispatch}/pod', [SalesDispatchController::class, 'pod'])->name('sales.dispatches.pod');
+    Route::get('/sales/dispatches/{dispatch}/pod-evidence/{attachment}', [SalesDispatchController::class, 'downloadPodAttachment'])->name('sales.dispatches.pod-evidence');
     Route::get('/finance/receipts', [CustomerReceiptController::class, 'index'])->name('finance.receipts.index');
     Route::post('/finance/receipts', [CustomerReceiptController::class, 'store'])->name('finance.receipts.store');
     Route::post('/finance/receipts/{receipt}/post', [CustomerReceiptController::class, 'post'])->name('finance.receipts.post');

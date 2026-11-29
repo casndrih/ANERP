@@ -8,6 +8,7 @@ use App\Support\CompanyAuthorizer;
 use App\Support\InventoryLedger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -226,6 +227,9 @@ class SalesDispatchController extends Controller
             'pod_reference' => ['nullable', 'string', 'max:255'],
             'pod_notes' => ['nullable', 'string', 'max:2000'],
             'delivered_at' => ['nullable', 'date'],
+            'signature_image' => ['nullable', 'image', 'mimes:png,jpg,jpeg', 'max:5120'],
+            'pod_files' => ['nullable', 'array', 'max:5'],
+            'pod_files.*' => ['file', 'mimes:pdf,jpg,jpeg,png', 'max:10240'],
         ]);
 
         DB::transaction(function () use ($dispatch, $companyId, $branchId, $request, $data) {
@@ -240,8 +244,44 @@ class SalesDispatchController extends Controller
                 'pod_recorded_by' => $request->user()->id,
                 'delivered_at' => $data['delivered_at'] ?? now(),
             ]);
+
+            if ($request->hasFile('signature_image')) {
+                $file = $request->file('signature_image');
+                $path = $file->store("sales-dispatch-pod/{$companyId}/{$manifest->id}", 'local');
+                DB::table('sales_dispatch_pod_attachments')->insert([
+                    'company_id' => $companyId, 'sales_dispatch_id' => $manifest->id,
+                    'evidence_type' => 'signature', 'original_filename' => $file->getClientOriginalName(),
+                    'storage_path' => $path, 'mime_type' => $file->getMimeType(), 'file_size' => $file->getSize(),
+                    'uploaded_by' => $request->user()->id, 'uploaded_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+            foreach ($request->file('pod_files', []) as $file) {
+                $path = $file->store("sales-dispatch-pod/{$companyId}/{$manifest->id}", 'local');
+                DB::table('sales_dispatch_pod_attachments')->insert([
+                    'company_id' => $companyId, 'sales_dispatch_id' => $manifest->id,
+                    'evidence_type' => 'document', 'original_filename' => $file->getClientOriginalName(),
+                    'storage_path' => $path, 'mime_type' => $file->getMimeType(), 'file_size' => $file->getSize(),
+                    'uploaded_by' => $request->user()->id, 'uploaded_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
         });
 
-        return back()->with('status', 'Proof of delivery recorded.');
+        return back()->with('status', 'Proof of delivery and any uploaded signature / delivery evidence recorded securely.');
+    }
+
+    public function downloadPodAttachment(Request $request, int $dispatch, int $attachment)
+    {
+        CompanyAuthorizer::requirePermission($request, 'sales.view');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $manifest = SalesDispatch::where('company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->findOrFail($dispatch);
+        $evidence = DB::table('sales_dispatch_pod_attachments')
+            ->where('company_id', $companyId)->where('sales_dispatch_id', $manifest->id)
+            ->where('id', $attachment)->first();
+        abort_unless($evidence && Storage::disk('local')->exists($evidence->storage_path), 404, 'POD evidence was not found.');
+        $filename = basename($evidence->original_filename);
+        return Storage::disk('local')->download($evidence->storage_path, $filename, ['Content-Type' => $evidence->mime_type]);
     }
 }
