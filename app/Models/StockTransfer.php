@@ -8,5 +8,8 @@ class StockTransfer extends Model {
     public function company(): BelongsTo { return $this->belongsTo(Company::class); }
     public function fromWarehouse(): BelongsTo { return $this->belongsTo(Warehouse::class,'from_warehouse_id'); }
     public function toWarehouse(): BelongsTo { return $this->belongsTo(Warehouse::class,'to_warehouse_id'); }
-    public function product(): BelongsTo { return $this->belongsTo(Product::class); }\n    public function creator(): BelongsTo { return $this->belongsTo(User::class, 'created_by'); }\n    public function dispatcher(): BelongsTo { return $this->belongsTo(User::class, 'dispatched_by'); }\n    public function receiver(): BelongsTo { return $this->belongsTo(User::class, 'received_by'); }
+    public function product(): BelongsTo { return $this->belongsTo(Product::class); }
+    public function creator(): BelongsTo { return $this->belongsTo(User::class, 'created_by'); }
+    public function dispatcher(): BelongsTo { return $this->belongsTo(User::class, 'dispatched_by'); }
+    public function receiver(): BelongsTo { return $this->belongsTo(User::class, 'received_by'); }
 }
