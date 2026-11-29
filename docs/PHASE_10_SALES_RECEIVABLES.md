@@ -87,3 +87,11 @@ The K20 remains a customer liability until allocated or refunded through a separ
 - Accountant review is required before production use, especially for customer advance/refund accounting, GST and period-close treatment.
 
 This is an implementation candidate, not a production certification. It must pass CI, migration tests, tenant/branch isolation tests, acceptance review and accountant review before production use.
+
+
+## Customer overdue reminders
+- Customer reminder delivery is opt-in and disabled by default. Finance users can enable it per customer and choose a 1–90 day repeat interval; the finance screen offers 3, 7, 14 and 30 day presets.
+- The `anerp:send-overdue-reminders` command calculates overdue posted invoice balances after posted receipt allocations and posted credit notes, then sends one consolidated email per customer.
+- A unique company/customer/date log prevents duplicate sends on the same day. Successful sends enforce the configured repeat interval; failed attempts are retained with an error reason and can be retried by rerunning the command.
+- Customers without an email address cannot enable reminders. Delivery requires valid outbound mail transport configuration.
+- Configure the host scheduler to run `php artisan anerp:send-overdue-reminders` daily. Verify SMTP delivery and failure logs before enabling customers.
