@@ -13,6 +13,7 @@ class CustomerSalesReturnLine extends Model
     {
         return [
             'quantity' => 'decimal:3',
+            'original_issue_movement_ids' => 'array',
             'unit_price' => 'decimal:2',
             'net_amount' => 'decimal:2',
             'gst_rate' => 'decimal:2',
