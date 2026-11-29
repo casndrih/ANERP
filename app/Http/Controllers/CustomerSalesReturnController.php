@@ -217,6 +217,64 @@ class CustomerSalesReturnController extends Controller
                 throw ValidationException::withMessages(['sales_return' => 'Posting would exceed the remaining value of the original invoice after existing credit notes and draft returns.']);
             }
 
+            // Restore stock against every original issue movement for the product.
+            // Orders may be fulfilled in multiple shipments; using only the first issue
+            // would understate the returned quantity and could misstate its carrying cost.
+            $resellableGroups = $document->lines->where('condition', 'resellable')->groupBy('product_id');
+            foreach ($resellableGroups as $productId => $productLines) {
+                $issues = StockMovement::where('company_id', $companyId)
+                    ->where('reference_type', 'sales_order')
+                    ->where('reference_id', $invoice->sales_order_id)
+                    ->where('product_id', $productId)
+                    ->where('movement_type', 'issue')
+                    ->orderBy('occurred_at')->orderBy('id')
+                    ->lockForUpdate()->get();
+
+                $issuedQuantity = (float) $issues->sum(fn ($issue) => (float) $issue->quantity);
+                $issuedCostValue = (float) $issues->sum(fn ($issue) => (float) ($issue->cost_value ?? ((float) $issue->quantity * (float) $issue->unit_cost)));
+                if ($issues->isEmpty() || $issuedQuantity <= 0 || $issuedCostValue < 0) {
+                    throw ValidationException::withMessages(['inventory' => 'Original sales issue movements were not found; reconcile the inventory ledger before restocking this return.']);
+                }
+
+                $previousResellable = (float) DB::table('customer_sales_return_lines as l')
+                    ->join('customer_sales_returns as r', 'r.id', '=', 'l.customer_sales_return_id')
+                    ->where('r.company_id', $companyId)
+                    ->where('r.customer_invoice_id', $invoice->id)
+                    ->where('l.product_id', $productId)
+                    ->where('l.condition', 'resellable')
+                    ->whereIn('r.status', ['draft', 'posted'])
+                    ->where('r.id', '!=', $document->id)
+                    ->sum('l.quantity');
+                $currentReturnQuantity = (float) $productLines->sum(fn ($line) => (float) $line->quantity);
+                if ($currentReturnQuantity > round($issuedQuantity - $previousResellable, 3) + 0.0005) {
+                    throw ValidationException::withMessages(['inventory' => 'Resellable return quantity exceeds the original fulfilled quantity after other draft and posted returns.']);
+                }
+
+                $unitCost = $issuedCostValue / $issuedQuantity;
+                $movementCost = round($unitCost * $currentReturnQuantity, 2);
+                $movement = InventoryLedger::record(
+                    $companyId,
+                    (int) $warehouse->id,
+                    (int) $productId,
+                    'customer_return',
+                    $currentReturnQuantity,
+                    round($unitCost, 4),
+                    $request->user()->id,
+                    'customer_sales_return',
+                    $document->id,
+                    'Resellable customer return '.$document->return_number,
+                    $movementCost
+                );
+                $sourceIssueIds = $issues->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                foreach ($productLines as $returnLine) {
+                    $returnLine->update([
+                        'original_issue_movement_id' => $sourceIssueIds[0],
+                        'original_issue_movement_ids' => $sourceIssueIds,
+                        'stock_movement_id' => $movement->id,
+                    ]);
+                }
+            }
+
             foreach ($document->lines as $line) {
                 $invoiceLine = CustomerInvoiceLine::where('customer_invoice_id', $invoice->id)
                     ->lockForUpdate()->findOrFail($line->customer_invoice_line_id);
@@ -231,48 +289,6 @@ class CustomerSalesReturnController extends Controller
                 if ((float) $line->quantity > (float) $invoiceLine->quantity - $previousQty + 0.0005) {
                     throw ValidationException::withMessages(['sales_return' => 'Posting would return more than the invoiced quantity.']);
                 }
-
-                if ($line->condition !== 'resellable') {
-                    continue;
-                }
-
-                $issue = StockMovement::where('company_id', $companyId)
-                    ->where('reference_type', 'sales_order')->where('reference_id', $invoice->sales_order_id)
-                    ->where('product_id', $line->product_id)->where('movement_type', 'issue')
-                    ->lockForUpdate()->first();
-                if (!$issue || (float) $issue->quantity <= 0) {
-                    throw ValidationException::withMessages(['inventory' => 'Original sales issue movement was not found; reconcile the inventory ledger before restocking this return.']);
-                }
-                $previousResellable = (float) DB::table('customer_sales_return_lines as l')
-                    ->join('customer_sales_returns as r', 'r.id', '=', 'l.customer_sales_return_id')
-                    ->where('r.company_id', $companyId)->where('r.customer_invoice_id', $invoice->id)
-                    ->where('l.customer_invoice_line_id', $invoiceLine->id)->where('l.condition', 'resellable')
-                    ->whereIn('r.status', ['draft', 'posted'])->where('r.id', '!=', $document->id)
-                    ->sum('l.quantity');
-                if ((float) $line->quantity > (float) $issue->quantity - $previousResellable + 0.0005) {
-                    throw ValidationException::withMessages(['inventory' => 'Resellable return quantity exceeds the original inventory issue quantity.']);
-                }
-
-                $originalCostValue = (float) ($issue->cost_value ?? ((float) $issue->quantity * (float) $issue->unit_cost));
-                $unitCost = (float) $issue->quantity > 0 ? $originalCostValue / (float) $issue->quantity : (float) $issue->unit_cost;
-                $movementCost = round($unitCost * (float) $line->quantity, 2);
-                $movement = InventoryLedger::record(
-                    $companyId,
-                    (int) $warehouse->id,
-                    (int) $line->product_id,
-                    'customer_return',
-                    (float) $line->quantity,
-                    round($unitCost, 2),
-                    $request->user()->id,
-                    'customer_sales_return',
-                    $document->id,
-                    'Resellable customer return '.$document->return_number,
-                    $movementCost
-                );
-                $line->update([
-                    'original_issue_movement_id' => $issue->id,
-                    'stock_movement_id' => $movement->id,
-                ]);
             }
 
             $postedReceipts = (float) DB::table('customer_receipt_allocations')
