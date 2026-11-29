@@ -73,7 +73,7 @@ class CustomerGstWithholdingCertificateController extends Controller
             abort_unless($record && $record->status === 'draft', 409, 'Only draft certificates can be verified.');
             abort_if((int) $record->created_by === (int) $request->user()->id, 403, 'The certificate creator cannot verify their own evidence.');
             $invoice = DB::table('customer_invoices')->where('company_id', $companyId)->lockForUpdate()->find($record->customer_invoice_id);
-            abort_unless($invoice && $invoice->status === 'posted' && $invoice->customer_id === $record->customer_id, 422, 'The source invoice is no longer valid.');
+            abort_unless($invoice && $invoice->status === 'posted' && (int) $invoice->customer_id === (int) $record->customer_id, 422, 'The source invoice is no longer valid.');
             $verified = (float) DB::table('customer_gst_withholding_certificates')->where('customer_invoice_id', $invoice->id)
                 ->where('status', 'verified')->sum('withheld_amount');
             abort_if(round($verified + (float) $record->withheld_amount, 2) > (float) $invoice->gst_amount + 0.01, 422, 'Verified Section 65A certificates exceed the source invoice GST amount.');
