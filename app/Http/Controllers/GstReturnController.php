@@ -47,9 +47,10 @@ class GstReturnController extends Controller
         if ($from->day !== 1 || !$to->isLastOfMonth() || !$from->copy()->addMonthsNoOverflow($months)->subDay()->isSameDay($to)) {
             throw ValidationException::withMessages(['period_to' => 'Select a complete calendar month or quarter matching the filing frequency.']);
         }
-        abort_unless(Company::findOrFail($companyId)->gst_registered, 422, 'The company must be marked GST registered before preparing a return.');
+         $company = Company::findOrFail($companyId);
+        abort_unless($company->gst_registered, 422, 'The company must be marked GST registered before preparing a return.');
 
-        DB::transaction(function () use ($companyId, $branchId, $data, $from, $to, $request) {
+        DB::transaction(function () use ($companyId, $branchId, $data, $from, $to, $request, $company) {
             $duplicate = DB::table('gst_returns')->where('company_id', $companyId)
                 ->where('period_from', $from->toDateString())->where('period_to', $to->toDateString())
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId), fn ($q) => $q->whereNull('branch_id'))
@@ -62,6 +63,12 @@ class GstReturnController extends Controller
             $exemptAdjustment = round((float) ($data['exempt_input_adjustment'] ?? 0), 2);
             $privateAdjustment = round((float) ($data['private_use_input_adjustment'] ?? 0), 2);
             $section65aCredit = round((float) ($data['section65a_credit'] ?? 0), 2);
+            if ($deferredImport > 0) {
+                abort_unless((bool) $company->gst_deferral_approved, 422, 'G1 line 7 is restricted to companies with current IRC GST import-deferral approval.');
+                abort_unless($company->gst_deferral_effective_from && $company->gst_deferral_effective_from <= $from->toDateString()
+                    && (!$company->gst_deferral_effective_to || $company->gst_deferral_effective_to >= $to->toDateString()), 422, 'The IRC import-deferral approval does not cover this GST return period.');
+                abort_unless(trim((string) ($data['adjustment_evidence_reference'] ?? '')) === trim((string) $company->gst_deferral_approval_reference), 422, 'Enter the exact IRC import-deferral approval reference recorded in company GST settings.');
+            }
             if (($deferredImport + $exemptAdjustment + $privateAdjustment) > 0 && blank($data['adjustment_evidence_reference'] ?? null)) {
                 throw ValidationException::withMessages(['adjustment_evidence_reference' => 'Provide the approved deferral reference or supporting input-adjustment workpaper reference.']);
             }
@@ -93,6 +100,16 @@ class GstReturnController extends Controller
             $summary['section65a_credit_allowable_pgk'] = $section65aCredit;
             $summary['net_payable_pgk'] = round($s['output'] + $deferredImport - $summary['input_credits_line12_pgk'], 2);
             $summary['provincial_sales'] = $provinceSales;
+            $schedule = $s['schedule'];
+            $schedule['g1_manual_adjustments'] = [[
+                'number' => 'G1 L7/L9/L10/L16', 'date' => $to->toDateString(),
+                'net' => $deferredImport, 'gst' => $section65aCredit,
+                'deferred_import_liability' => $deferredImport,
+                'exempt_input_adjustment' => $exemptAdjustment,
+                'private_use_input_adjustment' => $privateAdjustment,
+                'evidence_reference' => $data['adjustment_evidence_reference'] ?? null,
+                'section65a_reference' => $data['section65a_reference'] ?? null,
+            ]];
             DB::table('gst_returns')->insert([
                 'company_id' => $companyId, 'branch_id' => $branchId, 'scope_key' => $branchId ? 'branch:'.$branchId : 'company',
                 'period_from' => $from->toDateString(), 'period_to' => $to->toDateString(),
@@ -106,7 +123,7 @@ class GstReturnController extends Controller
                 'ledger_output_gst' => $s['ledger_output'], 'ledger_input_gst' => $s['ledger_input'],
                 'output_difference' => $outputDifference, 'input_difference' => $inputDifference,
                 'reconciliation_status' => $reconciliationStatus,
-                'supporting_schedule' => json_encode($s['schedule'], JSON_THROW_ON_ERROR),
+                'supporting_schedule' => json_encode($schedule, JSON_THROW_ON_ERROR),
                 'summary_snapshot' => json_encode($summary, JSON_THROW_ON_ERROR),
                 'status' => 'draft', 'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
