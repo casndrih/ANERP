@@ -153,6 +153,9 @@ final class SalesOrderWorkflowTest extends TestCase
             ])->assertSessionHasErrors('scan_code');
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('stock_bin_movements', [
+            'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'dispatch_complete', 'quantity' => 2,
+        ]);
         $invoiceId = $order->refresh()->customer_invoice_id;
         $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
             ->post(route('finance.invoices.post', $invoiceId))->assertSessionHasErrors('invoice');
@@ -235,9 +238,6 @@ final class SalesOrderWorkflowTest extends TestCase
         ]);
         $this->assertDatabaseHas('stock_bin_movements', [
             'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'pick', 'quantity' => 2,
-        ]);
-        $this->assertDatabaseHas('stock_bin_movements', [
-            'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'dispatch_complete', 'quantity' => 2,
         ]);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
