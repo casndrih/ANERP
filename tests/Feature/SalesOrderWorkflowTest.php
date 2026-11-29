@@ -153,9 +153,6 @@ final class SalesOrderWorkflowTest extends TestCase
             ])->assertSessionHasErrors('scan_code');
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertDatabaseHas('stock_bin_movements', [
-            'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'dispatch_complete', 'quantity' => 2,
-        ]);
         $invoiceId = $order->refresh()->customer_invoice_id;
         $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
             ->post(route('finance.invoices.post', $invoiceId))->assertSessionHasErrors('invoice');
@@ -241,6 +238,9 @@ final class SalesOrderWorkflowTest extends TestCase
         ]);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('stock_bin_movements', [
+            'warehouse_bin_id' => $binId, 'product_id' => $product->id, 'movement_type' => 'dispatch_complete', 'quantity' => 2,
+        ]);
         $this->assertSame(2.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
         $binOnHand = (float) DB::table('stock_bin_movements')->where('warehouse_bin_id', $binId)->where('product_id', $product->id)
             ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('pick','transfer_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
