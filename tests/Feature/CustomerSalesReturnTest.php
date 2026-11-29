@@ -25,7 +25,7 @@ final class CustomerSalesReturnTest extends TestCase
     public function test_resellable_return_reverses_stock_cost_gst_and_receivable_with_maker_checker(): void
     {
         [$company, $branch, $warehouse, $customer, $product, $invoice, $invoiceLine, $creator, $poster, $accounts] = $this->fixture();
-        $this->createDraftReturn($company, $warehouse, $invoice, $invoiceLine, $creator, 'SR-RESALE-001', 'resellable', 1)
+        $this->createDraftReturn($company, $warehouse, $invoice, $invoiceLine, $creator, 'SR-RESALE-001', 'resellable', 3)
             ->assertRedirect()->assertSessionHasNoErrors();
 
         $salesReturn = DB::table('customer_sales_returns')->where('return_number', 'SR-RESALE-001')->first();
@@ -37,32 +37,33 @@ final class CustomerSalesReturnTest extends TestCase
 
         $salesReturn = DB::table('customer_sales_returns')->where('id', $salesReturn->id)->first();
         self::assertSame('posted', $salesReturn->status);
-        self::assertEquals(110.00, (float) $salesReturn->total_amount);
-        self::assertEquals(100.00, (float) $salesReturn->net_amount);
-        self::assertEquals(10.00, (float) $salesReturn->gst_amount);
-        self::assertSame(6.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        self::assertEquals(330.00, (float) $salesReturn->total_amount);
+        self::assertEquals(300.00, (float) $salesReturn->net_amount);
+        self::assertEquals(30.00, (float) $salesReturn->gst_amount);
+        self::assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
 
         $returnLine = DB::table('customer_sales_return_lines')->where('customer_sales_return_id', $salesReturn->id)->first();
         self::assertNotNull($returnLine->original_issue_movement_id);
         self::assertNotNull($returnLine->stock_movement_id);
         $movement = DB::table('stock_movements')->where('id', $returnLine->stock_movement_id)->first();
         self::assertSame('customer_return', $movement->movement_type);
-        self::assertEquals(3.00, (float) $movement->cost_value);
+        self::assertEquals(9.00, (float) $movement->cost_value);
+        self::assertCount(2, json_decode($returnLine->original_issue_movement_ids, true));
 
         $creditNote = DB::table('customer_credit_notes')->where('source_sales_return_id', $salesReturn->id)->first();
         self::assertNotNull($creditNote);
         self::assertSame('posted', $creditNote->status);
-        self::assertEquals(110.00, (float) $creditNote->amount);
+        self::assertEquals(330.00, (float) $creditNote->amount);
 
-        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['revenue']->id, 'debit' => '100.00', 'credit' => '0.00']);
-        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['gst']->id, 'debit' => '10.00', 'credit' => '0.00']);
-        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['ar']->id, 'debit' => '0.00', 'credit' => '110.00']);
-        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['inventory']->id, 'debit' => '3.00', 'credit' => '0.00']);
-        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['cogs']->id, 'debit' => '0.00', 'credit' => '3.00']);
+        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['revenue']->id, 'debit' => '300.00', 'credit' => '0.00']);
+        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['gst']->id, 'debit' => '30.00', 'credit' => '0.00']);
+        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['ar']->id, 'debit' => '0.00', 'credit' => '330.00']);
+        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['inventory']->id, 'debit' => '9.00', 'credit' => '0.00']);
+        $this->assertDatabaseHas('journal_lines', ['account_id' => $accounts['cogs']->id, 'debit' => '0.00', 'credit' => '9.00']);
 
         $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
             ->get(route('reports.index', ['report' => 'receivables', 'to' => '2026-11-28']))
-            ->assertOk()->assertSee('440.00');
+            ->assertOk()->assertSee('220.00');
     }
 
     public function test_paid_invoice_return_credits_customer_deposit_for_amount_above_open_ar_and_damaged_goods_are_not_restocked(): void
@@ -180,7 +181,8 @@ final class CustomerSalesReturnTest extends TestCase
             'created_by' => $creator->id,
         ]);
         InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'test_opening');
-        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 5, 3, $creator->id, 'sales_order', $order->id, 'Original sale fulfilment');
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 2, 3, $creator->id, 'sales_order', $order->id, 'First sales shipment');
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 3, 3, $creator->id, 'sales_order', $order->id, 'Second sales shipment');
 
         $invoice = CustomerInvoice::create([
             'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id,
