@@ -18,6 +18,9 @@ final class ForeignCurrencyInvoiceTest extends TestCase
     public function test_foreign_currency_invoice_uses_approved_date_rate_and_snapshots_pgk_values(): void
     {
         [$company, $branch, $creator, $approver, $customer, $revenue] = $this->fixture();
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
+            ->post(route('finance.tax-settings'), ['gst_registered'=>1,'gst_registration_number'=>'FX-GST-001'])
+            ->assertRedirect()->assertSessionHasNoErrors();
         DB::table('foreign_exchange_rates')->insert([
             'company_id'=>$company->id,'base_currency'=>'PGK','quote_currency'=>'USD','rate'=>'3.8500000000',
             'effective_date'=>'2026-11-28','source'=>'Bank quote','status'=>'approved',
@@ -47,7 +50,7 @@ final class ForeignCurrencyInvoiceTest extends TestCase
     public function test_foreign_currency_invoice_is_rejected_without_approved_rate_on_invoice_date(): void
     {
         [$company, $branch, $creator, $approver, $customer, $revenue] = $this->fixture();
-        $this->actingAs($creator)->withSession($this->session($company,$creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
             ->from(route('finance.index'))
             ->post(route('finance.invoices.store'),[
                 'branch_id'=>$branch->id,'customer_id'=>$customer->id,'invoice_number'=>'FX-INV-NORATE',

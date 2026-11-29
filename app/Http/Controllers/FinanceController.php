@@ -175,11 +175,11 @@ class FinanceController extends Controller {
             'invoice_date'=>'required|date','due_date'=>'nullable|date|after_or_equal:invoice_date',
             'revenue_account_id'=>['required','integer',Rule::exists('accounts','id')->where(fn($q)=>$q->where('company_id',$companyId)->where('account_type','income'))],
             'amount'=>'required|numeric|gt:0','description'=>'required|string|max:255',
-            'currency'=>['required','string','size:3','regex:/^[A-Za-z]{3}$/'],
+            'currency'=>['nullable','string','size:3','regex:/^[A-Za-z]{3}$/'],
             'gst_treatment'=>['nullable',Rule::in(['standard','zero_rated','exempt','out_of_scope'])],
         ]);
         $company=Company::findOrFail($companyId);
-        $currency=strtoupper($data['currency']);
+        $currency=strtoupper($data['currency'] ?? 'PGK');
         $rate=1.0; $rateId=null;
         if ($currency !== 'PGK') {
             $fx=DB::table('foreign_exchange_rates')->where('company_id',$companyId)

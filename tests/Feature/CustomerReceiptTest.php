@@ -125,6 +125,7 @@ final class CustomerReceiptTest extends TestCase
         self::assertSame(80.0,(float)$receipt->currency_amount);
         $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
             ->post(route('finance.receipts.post',$receipt->id))->assertRedirect()->assertSessionHasNoErrors();
+        $receipt->refresh();
         $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>$bankLedger->id,'debit'=>320,'credit'=>0]);
         $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>$ar->id,'debit'=>0,'credit'=>76]);
         $gainId=Account::where('company_id',$company->id)->where('account_code','7100')->value('id');
