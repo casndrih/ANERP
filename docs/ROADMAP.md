@@ -2,7 +2,7 @@
 
 ANERP is being delivered through sequential feature branches and pull requests. The authoritative phase-by-phase backlog, acceptance gates and evidence register is [PHASE_COMPLETION_AUDIT.md](PHASE_COMPLETION_AUDIT.md). A phase is not complete merely because its container builds or a subset of CI tests passes.
 
-1. **Foundation:** Laravel application, PNG defaults, dashboard, PostgreSQL/container configuration and ESXi deployment documentation. Remaining: repeatable clean install/upgrade, validated ESXi deployment and OVA appliance build/import evidence.
+1. **Foundation:** Laravel application, PNG defaults, Docker Compose services, repeatable bootstrap/upgrade, backup verification, failure-recovery test and mocked OVA packaging/checksum. Remaining: real target-ESXi export/import, physical persistence, witnessed restore/rollback and workload validation.
 2. **Authentication and tenancy:** session authentication, company membership, invitations, permissions, MFA, audit trail and tenant/branch isolation. Remaining: password recovery/account lifecycle verification and complete route-by-route authorization acceptance.
 3. **Inventory and procurement foundation:** products, suppliers, warehouses, stock ledger, transfers, purchase orders and receiving. Later phases add valuation, counts, invoice matching and landed costs. Remaining: controlled opening-stock conversion, replenishment, barcode, batch/serial/expiry tracking and full operational UAT.
 4. **HR and payroll:** employee directory, attendance, leave, payroll runs, payslips, PNG PAYE and core superannuation. Remaining: statutory edge cases, payment/remittance, entitlement accruals, annual reporting and adviser sign-off.
