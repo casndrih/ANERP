@@ -82,7 +82,7 @@ class CustomerReceiptController extends Controller
             'reference' => ['nullable', 'string', 'max:120'],
             'description' => ['required', 'string', 'max:255'],
             'amount' => ['required', 'numeric', 'gt:0'],
-            'currency' => ['required','string','size:3','regex:/^[A-Za-z]{3}$/'],
+            'currency' => ['nullable','string','size:3','regex:/^[A-Za-z]{3}$/'],
             'allocations' => ['nullable', 'array'],
             'allocations.*.invoice_id' => ['required_with:allocations', 'integer', 'distinct'],
             'allocations.*.amount' => ['required_with:allocations', 'numeric', 'gt:0'],
@@ -99,7 +99,7 @@ class CustomerReceiptController extends Controller
                 ->when($assignedBranch, fn ($query) => $query->where('branch_id', $assignedBranch))
                 ->lockForUpdate()->findOrFail($data['bank_account_id']);
             $branchId = $assignedBranch ?? $requestedBranch ?? $bank->branch_id;
-            $currency = strtoupper($data['currency']);
+            $currency = strtoupper($data['currency'] ?? 'PGK');
             if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'The linked bank ledger must be denominated in PGK.']);
             $rate = 1.0; $rateId = null;
             if ($currency !== 'PGK') {

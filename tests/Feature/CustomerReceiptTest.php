@@ -31,6 +31,7 @@ final class CustomerReceiptTest extends TestCase
                 'receipt_date' => '2026-11-28',
                 'description' => 'Part payment',
                 'amount' => 50,
+                'currency' => 'PGK',
                 'allocations' => [['invoice_id' => $invoice->id, 'amount' => 40]],
             ])->assertRedirect()->assertSessionHasNoErrors();
 
@@ -74,7 +75,7 @@ final class CustomerReceiptTest extends TestCase
         [$company, $branch, $customer, $bank, $invoice, $creator, $approver] = $this->fixture();
         $payload = [
             'branch_id' => $branch->id, 'customer_id' => $customer->id, 'bank_account_id' => $bank->id,
-            'receipt_date' => '2026-11-28', 'description' => 'Draft allocation', 'amount' => 60,
+            'receipt_date' => '2026-11-28', 'description' => 'Draft allocation', 'amount' => 60, 'currency' => 'PGK',
             'allocations' => [['invoice_id' => $invoice->id, 'amount' => 60]],
         ];
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
@@ -91,7 +92,7 @@ final class CustomerReceiptTest extends TestCase
         $this->assertDatabaseHas('customer_receipts', ['id' => $draft->id, 'status' => 'cancelled']);
 
         $replacementPayload = array_merge($payload, [
-            'amount' => 100, 'allocations' => [['invoice_id' => $invoice->id, 'amount' => 100]],
+            'amount' => 100, 'currency' => 'PGK', 'allocations' => [['invoice_id' => $invoice->id, 'amount' => 100]],
             'description' => 'Replacement allocation',
         ]);
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
@@ -101,6 +102,34 @@ final class CustomerReceiptTest extends TestCase
         $this->actingAs($approver)->withSession($this->sessionData($company, $approver))
             ->post(route('finance.receipts.post', $replacement->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('customer_receipts', ['id' => $replacement->id, 'status' => 'posted']);
+    }
+
+
+    public function test_foreign_currency_receipt_posts_realized_fx_gain_and_pgk_bank_value(): void
+    {
+        [$company, $branch, $customer, $bank, $invoice, $creator, $approver, $ar, $bankLedger] = $this->fixture();
+        $invoice->update(['currency'=>'USD','currency_amount'=>100,'exchange_rate'=>3.8,'amount'=>380]);
+        DB::table('foreign_exchange_rates')->insert([
+            'company_id'=>$company->id,'base_currency'=>'PGK','quote_currency'=>'USD','rate'=>'4.0000000000',
+            'effective_date'=>'2026-11-28','source'=>'Bank rate','status'=>'approved',
+            'created_by'=>$creator->id,'approved_by'=>$approver->id,'approved_at'=>now(),'created_at'=>now(),'updated_at'=>now(),
+        ]);
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
+            ->post(route('finance.receipts.store'),[
+                'branch_id'=>$branch->id,'customer_id'=>$customer->id,'bank_account_id'=>$bank->id,
+                'receipt_number'=>'FX-RCPT-001','receipt_date'=>'2026-11-29','description'=>'USD payment',
+                'amount'=>80,'currency'=>'USD','allocations'=>[['invoice_id'=>$invoice->id,'amount'=>20]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $receipt=CustomerReceipt::where('receipt_number','FX-RCPT-001')->firstOrFail();
+        self::assertSame(320.0,(float)$receipt->amount);
+        self::assertSame(80.0,(float)$receipt->currency_amount);
+        $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
+            ->post(route('finance.receipts.post',$receipt->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>$bankLedger->id,'debit'=>320,'credit'=>0]);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>$ar->id,'debit'=>0,'credit'=>76]);
+        $gainId=Account::where('company_id',$company->id)->where('account_code','7100')->value('id');
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>$gainId,'debit'=>0,'credit'=>4]);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>Account::where('company_id',$company->id)->where('account_code','2500')->value('id'),'debit'=>0,'credit'=>240]);
     }
 
     private function fixture(): array
@@ -129,12 +158,12 @@ final class CustomerReceiptTest extends TestCase
         $receipt = CustomerReceipt::create([
             'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id,
             'bank_account_id' => $bank->id, 'receipt_number' => $number, 'receipt_date' => '2026-11-28',
-            'description' => 'Test payment', 'amount' => $amount, 'currency' => 'PGK',
+            'description' => 'Test payment', 'amount' => $amount, 'currency' => 'PGK', 'currency_amount' => $amount, 'exchange_rate' => 1,
             'status' => 'draft', 'created_by' => $creator->id,
         ]);
         DB::table('customer_receipt_allocations')->insert([
             'customer_receipt_id' => $receipt->id, 'customer_invoice_id' => $invoice->id,
-            'amount' => $allocated, 'created_at' => now(), 'updated_at' => now(),
+            'amount' => $allocated, 'currency_amount' => $allocated, 'receipt_base_amount' => $allocated, 'fx_difference' => 0, 'created_at' => now(), 'updated_at' => now(),
         ]);
         return $receipt;
     }
