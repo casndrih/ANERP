@@ -14,6 +14,51 @@ use Illuminate\Validation\ValidationException;
 
 class WarehouseBinController extends Controller
 {
+
+    private function filteredBinBalances(Request $request, int $companyId, ?int $branchId)
+    {
+        $filters = $request->validate([
+            'warehouse_id' => ['nullable', 'integer', Rule::exists('warehouses', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))],
+            'product_id' => ['nullable', 'integer', Rule::exists('products', 'id')->where(fn ($q) => $q->where('company_id', $companyId))],
+            'bin_type' => ['nullable', Rule::in(['pick', 'reserve', 'quarantine'])],
+        ]);
+
+        $in = "movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in')";
+        $out = "movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out')";
+
+        return DB::table('stock_bin_movements as m')
+            ->join('warehouse_bins as b', 'b.id', '=', 'm.warehouse_bin_id')
+            ->join('warehouses as w', 'w.id', '=', 'm.warehouse_id')
+            ->join('products as p', 'p.id', '=', 'm.product_id')
+            ->where('m.company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))
+            ->when($filters['warehouse_id'] ?? null, fn ($q, $id) => $q->where('m.warehouse_id', $id))
+            ->when($filters['product_id'] ?? null, fn ($q, $id) => $q->where('m.product_id', $id))
+            ->when($filters['bin_type'] ?? null, fn ($q, $type) => $q->where('b.bin_type', $type))
+            ->select('m.warehouse_bin_id', 'm.product_id', 'w.code as warehouse_code', 'b.code as bin_code', 'b.barcode', 'b.bin_type', 'p.sku', 'p.name as product_name')
+            ->selectRaw("SUM(CASE WHEN {$in} THEN m.quantity WHEN {$out} THEN -m.quantity ELSE 0 END) AS on_hand")
+            ->groupBy('m.warehouse_bin_id', 'm.product_id', 'w.code', 'b.code', 'b.barcode', 'b.bin_type', 'p.sku', 'p.name')
+            ->havingRaw("SUM(CASE WHEN {$in} THEN m.quantity WHEN {$out} THEN -m.quantity ELSE 0 END) > 0")
+            ->orderBy('w.code')->orderBy('b.code')->orderBy('p.sku')->get();
+    }
+
+    public function exportBalances(Request $request)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.view');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $balances = $this->filteredBinBalances($request, $companyId, $branchId);
+
+        return response()->streamDownload(function () use ($balances) {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, ['Warehouse', 'Bin', 'Barcode', 'Bin type', 'Product SKU', 'Product', 'On hand']);
+            foreach ($balances as $balance) {
+                fputcsv($output, [$balance->warehouse_code, $balance->bin_code, $balance->barcode, $balance->bin_type, $balance->sku, $balance->product_name, number_format((float) $balance->on_hand, 3, '.', '')]);
+            }
+            fclose($output);
+        }, 'warehouse-bin-balances-' . now()->format('Ymd-His') . '.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
     public function index(Request $request)
     {
         CompanyAuthorizer::requirePermission($request, 'inventory.view');
@@ -25,11 +70,7 @@ class WarehouseBinController extends Controller
             ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
             ->with('warehouse')->orderBy('warehouse_id')->orderBy('code')->get();
         $products = Product::where('company_id', $companyId)->where('is_active', true)->where('track_stock', true)->orderBy('name')->get();
-        $balances = DB::table('stock_bin_movements')
-            ->where('company_id', $companyId)
-            ->selectRaw("warehouse_bin_id, product_id, SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END) AS on_hand")
-            ->groupBy('warehouse_bin_id', 'product_id')->havingRaw("SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END) > 0")
-            ->get();
+        $balances = $this->filteredBinBalances($request, $companyId, $branchId);
         $balanceProducts = Product::whereIn('id', $balances->pluck('product_id')->unique())->get()->keyBy('id');
         $quarantineCases = DB::table('stock_quarantine_cases as qc')->join('products as p', 'p.id', '=', 'qc.product_id')
             ->join('warehouse_bins as qb', 'qb.id', '=', 'qc.quarantine_bin_id')->join('warehouses as w', 'w.id', '=', 'qc.warehouse_id')
