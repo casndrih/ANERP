@@ -124,6 +124,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::get('/finance/gst-withholding-certificates', [CustomerGstWithholdingCertificateController::class, 'index'])->name('finance.gst-withholding.index');
     Route::post('/finance/gst-withholding-certificates', [CustomerGstWithholdingCertificateController::class, 'store'])->name('finance.gst-withholding.store');
     Route::post('/finance/gst-withholding-certificates/{certificate}/verify', [CustomerGstWithholdingCertificateController::class, 'verify'])->name('finance.gst-withholding.verify');
+    Route::post('/finance/gst-withholding-certificates/{certificate}/reverse', [CustomerGstWithholdingCertificateController::class, 'reverse'])->name('finance.gst-withholding.reverse');
     Route::get('/finance/gst-returns', [GstReturnController::class, 'index'])->name('finance.gst-returns.index');
     Route::post('/finance/gst-returns', [GstReturnController::class, 'store'])->name('finance.gst-returns.store');
     Route::post('/finance/gst-returns/{gstReturn}/approve', [GstReturnController::class, 'approve'])->name('finance.gst-returns.approve');

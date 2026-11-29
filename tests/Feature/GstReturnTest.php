@@ -76,6 +76,7 @@ final class GstReturnTest extends TestCase
         $company->forceFill(['gst_registered' => true])->save();
         $customer = Customer::create(['company_id' => $company->id, 'code' => 'GST-RET-CUST', 'name' => 'GST return customer', 'is_active' => true]);
         $ar = Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'AR', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
+        Account::create(['company_id' => $company->id, 'account_code' => '1100', 'name' => 'Accounts receivable', 'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true]);
         $revenue = Account::create(['company_id' => $company->id, 'account_code' => '4000', 'name' => 'Sales', 'account_type' => 'income', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
         $output = Account::create(['company_id' => $company->id, 'account_code' => '2100', 'name' => 'GST output', 'account_type' => 'liability', 'normal_balance' => 'credit', 'is_control_account' => false, 'is_active' => true]);
         CustomerInvoice::create([
@@ -189,6 +190,13 @@ final class GstReturnTest extends TestCase
         $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->post(route('finance.gst-withholding.verify', $certificate->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('customer_gst_withholding_certificates', ['id' => $certificate->id, 'status' => 'verified']);
+        $certificate = DB::table('customer_gst_withholding_certificates')->find($certificate->id);
+        self::assertNotNull($certificate->journal_entry_id);
+        self::assertEquals(6.00, (float) DB::table('journal_lines')->where('journal_entry_id', $certificate->journal_entry_id)->where('debit', '>', 0)->value('debit'));
+        self::assertEquals(6.00, (float) DB::table('journal_lines')->where('journal_entry_id', $certificate->journal_entry_id)->where('credit', '>', 0)->value('credit'));
+        $this->actingAs($approver)->withSession($this->testSession($company, $approver))
+            ->get(route('finance.customer-statements.download', $customer->id))
+            ->assertOk()->assertSee('S65A-001')->assertSee('GST withholding (Section 65A)');
         $payload['certificate_number'] = 'S65A-002';
         $payload['withheld_amount'] = '5.00';
         $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
