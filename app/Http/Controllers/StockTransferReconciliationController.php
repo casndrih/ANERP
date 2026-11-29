@@ -1,15 +1,22 @@
 <?php
 
-namespace App\Http\Controllers;
+namespace App\\Http\\Controllers;
 
-use App\Models\StockTransfer;
-use App\Support\CompanyAuthorizer;
-use Illuminate\Http\Request;
+use App\\Models\\StockTransfer;
+use App\\Support\\CompanyAuthorizer;
+use Illuminate\\Http\\Request;
+use Illuminate\\Validation\\Rule;
 
 class StockTransferReconciliationController extends Controller
 {
     private function transfers(Request $request)
     {
+        $filters = $request->validate([
+            'status' => ['nullable', 'string', Rule::in(['pending_dispatch', 'in_transit', 'received', 'received_with_discrepancy'])],
+            'from_date' => ['nullable', 'date'],
+            'to_date' => ['nullable', 'date', 'after_or_equal:from_date'],
+        ]);
+
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
 
@@ -18,6 +25,9 @@ class StockTransferReconciliationController extends Controller
             ->when($branchId, fn ($query) => $query
                 ->whereHas('fromWarehouse', fn ($warehouse) => $warehouse->where('branch_id', $branchId))
                 ->whereHas('toWarehouse', fn ($warehouse) => $warehouse->where('branch_id', $branchId)))
+            ->when($filters['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->when($filters['from_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '>=', $date))
+            ->when($filters['to_date'] ?? null, fn ($query, $date) => $query->whereDate('created_at', '<=', $date))
             ->with(['fromWarehouse', 'toWarehouse', 'product', 'creator', 'dispatcher', 'receiver'])
             ->latest('created_at');
     }
@@ -45,7 +55,9 @@ class StockTransferReconciliationController extends Controller
                 ];
             })->sortByDesc('shortage')->values();
 
-        return view('inventory.transfers.reconciliation', compact('inTransit', 'discrepancies', 'summary', 'overdue'));
+        $filters = $request->only(['status', 'from_date', 'to_date']);
+
+        return view('inventory.transfers.reconciliation', compact('transfers', 'inTransit', 'discrepancies', 'summary', 'overdue', 'filters'));
     }
 
     public function export(Request $request)

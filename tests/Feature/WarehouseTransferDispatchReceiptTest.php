@@ -78,6 +78,36 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         $this->assertSame(0.0,InventoryLedger::onHand($company->id,$destination->id,$product->id));
     }
 
+
+    public function test_reconciliation_filters_apply_to_page_and_csv_export(): void
+    {
+        [$company, $branch, $source, $destination, $product, $creator] = $this->fixture();
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->post(route('inventory.movements.transfer'), [
+                'from_warehouse_id' => $source->id,
+                'to_warehouse_id' => $destination->id,
+                'product_id' => $product->id,
+                'quantity' => 2,
+                'unit_cost' => 2,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $transfer = DB::table('stock_transfers')->where('company_id', $company->id)->first();
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->get(route('inventory.transfers.reconciliation', ['status' => 'pending_dispatch']))
+            ->assertOk()
+            ->assertViewHas('transfers', fn ($items) => $items->count() === 1)
+            ->assertSee($transfer->transfer_number);
+
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->get(route('inventory.transfers.reconciliation.export', ['status' => 'pending_dispatch']))
+            ->assertOk()
+            ->assertStreamedContentContains($transfer->transfer_number);
+
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->get(route('inventory.transfers.reconciliation', ['status' => 'not-a-status']))
+            ->assertUnprocessable();
+    }
+
     private function fixture(): array
     {
         $company=Company::create(['name'=>'Transfer Test Co','is_active'=>true]);
