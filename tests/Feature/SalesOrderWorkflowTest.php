@@ -50,6 +50,22 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.orders.fulfill', $order->id))->assertRedirect()->assertSessionHasNoErrors();
 
         $order->refresh();
+        $lineForDispatch = $order->lines()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-SO-001',
+                'lines' => [['sales_order_line_id' => $lineForDispatch->id, 'quantity' => 2]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $dispatchForOrder = \App\Models\SalesDispatch::where('dispatch_number', 'DN-SO-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.scan', $dispatchForOrder->id), [
+                'scan_code' => $product->sku, 'quantity' => 2,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $dispatchForOrder->id))
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        $order->refresh();
         self::assertSame('fulfilled', $order->status);
         self::assertNotNull($order->customer_invoice_id);
         $invoice = DB::table('customer_invoices')->where('id', $order->customer_invoice_id)->first();
@@ -125,6 +141,12 @@ final class SalesOrderWorkflowTest extends TestCase
                 'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 1.25]],
             ])->assertRedirect()->assertSessionHasNoErrors();
         $dispatch = \App\Models\SalesDispatch::where('dispatch_number', 'DN-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertSessionHasErrors('picking');
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.scan', $dispatch->id), [
+                'scan_code' => $product->sku, 'quantity' => 1.25,
+            ])->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
