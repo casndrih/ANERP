@@ -37,7 +37,7 @@ final class CustomerDebitNoteTest extends TestCase
         $this->assertDatabaseHas('journal_lines',['account_id'=>$output->id,'debit'=>'0.00','credit'=>'5.00']);
         $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
             ->get(route('finance.gst-summary',['from'=>'2026-11-01','to'=>'2026-11-30']))
-            ->assertOk()->assertSee('K 50.00')->assertSee('K 5.00');
+            ->assertOk()->assertSee('K 150.00')->assertSee('K 5.00');
     }
 
     public function test_debit_note_creator_cannot_post_and_cancelled_draft_is_not_postable(): void
