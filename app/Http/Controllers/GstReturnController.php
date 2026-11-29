@@ -36,7 +36,7 @@ class GstReturnController extends Controller
         $from = Carbon::parse($data['period_from'])->startOfDay();
         $to = Carbon::parse($data['period_to'])->startOfDay();
         $months = $data['frequency'] === 'monthly' ? 1 : 3;
-        if ($from->day !== 1 || !$to->isLastOfMonth() || $from->diffInMonths($to) !== $months - 1) {
+        if ($from->day !== 1 || !$to->isLastOfMonth() || !$from->copy()->addMonthsNoOverflow($months)->subDay()->isSameDay($to)) {
             throw ValidationException::withMessages(['period_to' => 'Select a complete calendar month or quarter matching the filing frequency.']);
         }
         abort_unless(Company::findOrFail($companyId)->gst_registered, 422, 'The company must be marked GST registered before preparing a return.');
@@ -130,10 +130,10 @@ class GstReturnController extends Controller
             - (float) (clone $credit)->where('gst_treatment', 'standard')->sum('gst_amount');
         $bills = DB::table('supplier_bills')->where('company_id', $companyId)->where('status', 'posted')->where('input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('bill_date', [$from->toDateString(), $to->toDateString()]);
-        $scn = DB::table('supplier_credit_notes')->where('company_id', $companyId)->where('status', 'posted')
-            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('credit_note_date', [$from->toDateString(), $to->toDateString()]);
-        $stockReturns = DB::table('supplier_stock_returns')->where('company_id', $companyId)->where('status', 'posted')
-            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('return_date', [$from->toDateString(), $to->toDateString()]);
+        $scn = DB::table('supplier_credit_notes')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_credit_notes.supplier_bill_id')->where('supplier_credit_notes.company_id', $companyId)->where('supplier_credit_notes.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
+            ->when($branchId, fn ($q) => $q->where('supplier_credit_notes.branch_id', $branchId))->whereBetween('supplier_credit_notes.credit_note_date', [$from->toDateString(), $to->toDateString()]);
+        $stockReturns = DB::table('supplier_stock_returns')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_stock_returns.supplier_bill_id')->where('supplier_stock_returns.company_id', $companyId)->where('supplier_stock_returns.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
+            ->when($branchId, fn ($q) => $q->where('supplier_stock_returns.branch_id', $branchId))->whereBetween('supplier_stock_returns.return_date', [$from->toDateString(), $to->toDateString()]);
         $input = (float) (clone $bills)->sum('gst_amount') - (float) (clone $scn)->sum('gst_amount') - (float) (clone $stockReturns)->sum('gst_amount');
         $section65a = (float) DB::table('supplier_gst_remittances')->where('company_id', $companyId)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('remittance_date', [$from->toDateString(), $to->toDateString()])->sum('amount');
@@ -149,7 +149,7 @@ class GstReturnController extends Controller
             'customer_debit_notes' => $this->rows(clone $debit, 'debit_note_number', 'debit_note_date'),
             'customer_credit_notes' => $this->rows(clone $credit, 'credit_note_number', 'credit_note_date'),
             'supplier_bills' => $this->rows(clone $bills, 'bill_number', 'bill_date'),
-            'supplier_credit_notes' => $this->rows(clone $scn, 'credit_note_number', 'credit_note_date'),
+            'supplier_credit_notes' => $this->rows((clone $scn)->select('supplier_credit_notes.*'), 'credit_note_number', 'credit_note_date'),
             'supplier_stock_returns' => $this->rows(clone $stockReturns, 'return_number', 'return_date'),
         ];
         return ['output' => round($output, 2), 'input' => round($input, 2), 'section65a' => round($section65a, 2),
