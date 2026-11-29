@@ -132,6 +132,48 @@ final class CustomerReceiptTest extends TestCase
         $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->journal_entry_id,'account_id'=>Account::where('company_id',$company->id)->where('account_code','2500')->value('id'),'debit'=>0,'credit'=>240]);
     }
 
+
+    public function test_posted_customer_advance_can_be_allocated_later_with_a_separate_journal(): void
+    {
+        [$company,$branch,$customer,$bank,$invoice,$creator,$approver,$ar] = $this->fixture();
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
+            ->post(route('finance.receipts.store'),[
+                'branch_id'=>$branch->id,'customer_id'=>$customer->id,'bank_account_id'=>$bank->id,
+                'receipt_number'=>'RCPT-ADV-001','receipt_date'=>'2026-11-28','description'=>'Customer deposit',
+                'amount'=>50,'currency'=>'PGK',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $receipt=CustomerReceipt::where('receipt_number','RCPT-ADV-001')->firstOrFail();
+        $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
+            ->post(route('finance.receipts.post',$receipt->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
+            ->post(route('finance.receipts.allocate-advance',$receipt->id),[
+                'invoice_id'=>$invoice->id,'amount'=>20,'allocation_date'=>'2026-11-29','description'=>'Apply deposit',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $allocation=DB::table('customer_receipt_allocations')->where('customer_receipt_id',$receipt->id)->first();
+        self::assertSame(20.0,(float)$allocation->amount);
+        self::assertNotNull($allocation->settlement_journal_entry_id);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$allocation->settlement_journal_entry_id,'account_id'=>$ar->id,'debit'=>0,'credit'=>20]);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$allocation->settlement_journal_entry_id,'account_id'=>Account::where('company_id',$company->id)->where('account_code','2500')->value('id'),'debit'=>20,'credit'=>0]);
+    }
+
+    public function test_posted_receipt_reversal_posts_inverse_journal_and_bank_outflow(): void
+    {
+        [$company,$branch,$customer,$bank,$invoice,$creator,$approver,$ar,$bankLedger] = $this->fixture();
+        $receipt=$this->createReceipt($company,$branch,$customer,$bank,$invoice,$creator,'RCPT-REV-001',50,40);
+        $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
+            ->post(route('finance.receipts.post',$receipt->id))->assertRedirect()->assertSessionHasNoErrors();
+        $receipt->refresh();
+        $this->actingAs($approver)->withSession($this->sessionData($company,$approver))
+            ->post(route('finance.receipts.reverse',$receipt->id),['reversal_reason'=>'Duplicate bank receipt entry'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $receipt->refresh();
+        self::assertSame('reversed',$receipt->status);
+        self::assertNotNull($receipt->reversal_journal_entry_id);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->reversal_journal_entry_id,'account_id'=>$bankLedger->id,'debit'=>0,'credit'=>50]);
+        $this->assertDatabaseHas('journal_lines',['journal_entry_id'=>$receipt->reversal_journal_entry_id,'account_id'=>$ar->id,'debit'=>40,'credit'=>0]);
+        $this->assertDatabaseHas('bank_transactions',['journal_entry_id'=>$receipt->reversal_journal_entry_id,'direction'=>'out','amount'=>50]);
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Receivables Co', 'is_active' => true]);

@@ -361,8 +361,11 @@ class CustomerReceiptController extends Controller
 
             $receiptRate = (float)($document->exchange_rate ?: 1);
             $invoiceRate = (float)($invoice->exchange_rate ?: 1);
-            $foreignAvailable = round((float)($document->currency_amount ?: $document->amount / $receiptRate)
-                - (float)DB::table('customer_receipt_allocations')->where('customer_receipt_id',$document->id)->sum('currency_amount'),2);
+            $existingAllocations = CustomerReceiptAllocation::where('customer_receipt_id',$document->id)->get();
+            $allocatedForeign = (float)$existingAllocations->sum(fn($allocation) => (float)$allocation->currency_amount > 0
+                ? (float)$allocation->currency_amount
+                : round((float)$allocation->amount / $receiptRate,2));
+            $foreignAvailable = round((float)($document->currency_amount ?: $document->amount / $receiptRate) - $allocatedForeign,2);
             $refundBase = (float)CustomerRefund::where('company_id',$companyId)->where('customer_receipt_id',$document->id)
                 ->whereIn('status',['draft','posted'])->sum('amount');
             $foreignAvailable = round($foreignAvailable - ($refundBase / $receiptRate),2);
