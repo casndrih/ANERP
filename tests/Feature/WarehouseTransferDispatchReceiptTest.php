@@ -104,7 +104,7 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         $this->assertStringContainsString($transfer->transfer_number, $csvResponse->streamedContent());
 
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
-            ->get(route('inventory.transfers.reconciliation', ['status' => 'not-a-status']))
+            ->getJson(route('inventory.transfers.reconciliation', ['status' => 'not-a-status']))
             ->assertUnprocessable();
     }
 
