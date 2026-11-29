@@ -129,6 +129,32 @@ final class GstReturnTest extends TestCase
             ->assertSessionHasErrors('province_sales');
     }
 
+
+    public function test_deferred_import_line_requires_active_irc_company_authorisation_and_exact_reference(): void
+    {
+        [$company, $preparer] = $this->fixture();
+        $payload = ['frequency' => 'monthly', 'period_from' => '2026-11-01', 'period_to' => '2026-11-30',
+            'deferred_import_liability' => '10.00', 'adjustment_evidence_reference' => 'IRC-DEF-001'];
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->from(route('finance.gst-returns.index'))
+            ->post(route('finance.gst-returns.store'), $payload)->assertStatus(422);
+        $company->forceFill([
+            'gst_deferral_approved' => true, 'gst_deferral_approval_reference' => 'IRC-DEF-APPROVED-001',
+            'gst_deferral_effective_from' => '2026-01-01', 'gst_deferral_effective_to' => '2026-12-31',
+        ])->save();
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->from(route('finance.gst-returns.index'))
+            ->post(route('finance.gst-returns.store'), $payload)->assertStatus(422);
+        $payload['adjustment_evidence_reference'] = 'IRC-DEF-APPROVED-001';
+        $this->actingAs($preparer)->withSession($this->session($company, $preparer))
+            ->post(route('finance.gst-returns.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
+        $return = DB::table('gst_returns')->first();
+        self::assertSame('10.00', $return->deferred_import_liability);
+        self::assertSame('10.00', $return->output_gst);
+        self::assertSame('10.00', $return->input_gst);
+        self::assertSame('0.00', $return->net_payable);
+    }
+
     private function fixture(bool $withBranch = false): array
     {
         $company = Company::create(['name' => 'GST Return Co', 'is_active' => true, 'gst_registered' => true, 'gst_registration_number' => 'GST-RETURN-001']);
