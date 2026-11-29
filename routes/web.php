@@ -31,6 +31,7 @@ use App\Http\Controllers\ReportingController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\PurchaseOrderController;
 use App\Http\Controllers\StockMovementController;
+use App\Http\Controllers\StockTransferReconciliationController;
 use App\Http\Controllers\StockCountController;
 use App\Http\Controllers\SupplierController;
 use App\Http\Controllers\SupplierInvoiceMatchingController;

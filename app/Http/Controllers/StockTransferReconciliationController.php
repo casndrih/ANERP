@@ -1,11 +1,11 @@
 <?php
 
-namespace App\\Http\\Controllers;
+namespace App\Http\Controllers;
 
-use App\\Models\\StockTransfer;
-use App\\Support\\CompanyAuthorizer;
-use Illuminate\\Http\\Request;
-use Illuminate\\Validation\\Rule;
+use App\Models\StockTransfer;
+use App\Support\CompanyAuthorizer;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class StockTransferReconciliationController extends Controller
 {

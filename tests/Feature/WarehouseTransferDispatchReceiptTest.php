@@ -101,7 +101,8 @@ final class WarehouseTransferDispatchReceiptTest extends TestCase
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->get(route('inventory.transfers.reconciliation.export', ['status' => 'pending_dispatch']))
             ->assertOk()
-            ->assertStreamedContentContains($transfer->transfer_number);
+            ->assertOk();
+        $this->assertStringContainsString($transfer->transfer_number, $this->app['response']->streamedContent());
 
         $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
             ->get(route('inventory.transfers.reconciliation', ['status' => 'not-a-status']))
