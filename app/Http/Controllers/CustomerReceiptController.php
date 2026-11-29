@@ -62,6 +62,7 @@ class CustomerReceiptController extends Controller
             'bankAccounts' => BankAccount::where('company_id', $companyId)->where('is_active', true)
                 ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))->orderBy('name')->get(),
             'invoices' => $invoices,
+            'approvedFxRates' => DB::table('foreign_exchange_rates')->where('company_id',$companyId)->where('status','approved')->where('base_currency','PGK')->orderBy('quote_currency')->orderByDesc('effective_date')->get()->groupBy('quote_currency')->map(fn($rows)=>$rows->first())->values(),
             'receipts' => $receipts,
             'branches' => DB::table('branches')->where('company_id', $companyId)->where('is_active', true)->orderBy('name')->get(),
             'assignedBranchId' => $branchId,
@@ -81,6 +82,7 @@ class CustomerReceiptController extends Controller
             'reference' => ['nullable', 'string', 'max:120'],
             'description' => ['required', 'string', 'max:255'],
             'amount' => ['required', 'numeric', 'gt:0'],
+            'currency' => ['required','string','size:3','regex:/^[A-Za-z]{3}$/'],
             'allocations' => ['nullable', 'array'],
             'allocations.*.invoice_id' => ['required_with:allocations', 'integer', 'distinct'],
             'allocations.*.amount' => ['required_with:allocations', 'numeric', 'gt:0'],
@@ -97,7 +99,18 @@ class CustomerReceiptController extends Controller
                 ->when($assignedBranch, fn ($query) => $query->where('branch_id', $assignedBranch))
                 ->lockForUpdate()->findOrFail($data['bank_account_id']);
             $branchId = $assignedBranch ?? $requestedBranch ?? $bank->branch_id;
-            if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'Customer receipts currently support PGK bank accounts only.']);
+            $currency = strtoupper($data['currency']);
+            if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'The linked bank ledger must be denominated in PGK.']);
+            $rate = 1.0; $rateId = null;
+            if ($currency !== 'PGK') {
+                $fx = DB::table('foreign_exchange_rates')->where('company_id',$companyId)->where('base_currency','PGK')
+                    ->where('quote_currency',$currency)->where('status','approved')->whereDate('effective_date','<=',$data['receipt_date'])
+                    ->orderByDesc('effective_date')->first();
+                if (!$fx) throw ValidationException::withMessages(['currency'=>'No independently approved exchange rate exists for this currency on the receipt date.']);
+                $rate=(float)$fx->rate; $rateId=(int)$fx->id;
+            }
+            $foreignAmount=round((float)$data['amount'],2);
+            $baseAmount=round($foreignAmount*$rate,2);
             if ($requestedBranch !== null && $bank->branch_id !== $requestedBranch) {
                 throw ValidationException::withMessages(['bank_account_id' => 'The selected bank account must belong to the receipt branch.']);
             }
@@ -114,8 +127,11 @@ class CustomerReceiptController extends Controller
                 'receipt_date' => $data['receipt_date'],
                 'reference' => $data['reference'] ?? null,
                 'description' => $data['description'],
-                'amount' => round((float) $data['amount'], 2),
-                'currency' => 'PGK',
+                'amount' => $baseAmount,
+                'currency' => $currency,
+                'currency_amount' => $foreignAmount,
+                'exchange_rate' => $rate,
+                'fx_rate_id' => $rateId,
                 'status' => 'draft',
                 'created_by' => $request->user()->id,
             ]);
@@ -129,7 +145,11 @@ class CustomerReceiptController extends Controller
                     ->where('status', 'posted')
                     ->when($branchId, fn ($query) => $query->where('branch_id', $branchId), fn ($query) => $query->whereNull('branch_id'))
                     ->lockForUpdate()->findOrFail($allocation['invoice_id']);
-                if ($invoice->currency !== 'PGK') throw ValidationException::withMessages(['allocations' => 'Customer invoices must be in PGK until multi-currency settlement is implemented.']);
+                if ($invoice->currency !== $currency) throw ValidationException::withMessages(['allocations' => 'Receipt and invoice currencies must match for allocation.']);
+                $foreignAllocation = round((float)($allocation['amount'] ?? 0),2);
+                $invoiceRate = (float)($invoice->exchange_rate ?? 1);
+                $invoiceBaseAllocation = round($foreignAllocation*$invoiceRate,2);
+                $receiptBaseAllocation = round($foreignAllocation*$rate,2);
                 $reservedReceipts = (float) DB::table('customer_receipt_allocations')
                     ->join('customer_receipts', 'customer_receipts.id', '=', 'customer_receipt_allocations.customer_receipt_id')
                     ->where('customer_receipt_allocations.customer_invoice_id', $invoice->id)
@@ -139,14 +159,17 @@ class CustomerReceiptController extends Controller
                 $reservedCredits = (float) CustomerCreditNote::where('company_id', $companyId)
                     ->where('customer_invoice_id', $invoice->id)->whereIn('status', ['draft', 'posted'])->sum('amount');
                 $outstanding = round((float) $invoice->amount - $reservedReceipts - $reservedCredits, 2);
-                if ($amount > $outstanding + 0.009) {
+                if ($invoiceBaseAllocation > $outstanding + 0.009) {
                     throw ValidationException::withMessages(['allocations' => 'Receipt allocation exceeds the invoice balance remaining after existing receipt and credit-note drafts.']);
                 }
-                $allocationTotal += $amount;
+                $allocationTotal += $receiptBaseAllocation;
                 CustomerReceiptAllocation::create([
                     'customer_receipt_id' => $receipt->id,
                     'customer_invoice_id' => $invoice->id,
-                    'amount' => $amount,
+                    'amount' => $invoiceBaseAllocation,
+                    'currency_amount' => $foreignAllocation,
+                    'receipt_base_amount' => $receiptBaseAllocation,
+                    'fx_difference' => round($receiptBaseAllocation-$invoiceBaseAllocation,2),
                 ]);
             }
 
@@ -189,7 +212,7 @@ class CustomerReceiptController extends Controller
             $bank = BankAccount::where('company_id', $companyId)->where('is_active', true)
                 ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
                 ->lockForUpdate()->findOrFail($document->bank_account_id);
-            if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'Customer receipts currently support PGK bank accounts only.']);
+            if ($bank->currency !== 'PGK') throw ValidationException::withMessages(['bank_account_id' => 'The linked bank ledger must be denominated in PGK.']);
             $allocations = CustomerReceiptAllocation::where('customer_receipt_id', $document->id)->lockForUpdate()->get();
             $allocated = round((float) $allocations->sum('amount'), 2);
             if ($allocated - (float) $document->amount > 0.009) {
@@ -198,7 +221,7 @@ class CustomerReceiptController extends Controller
 
             foreach ($allocations as $allocation) {
                 $invoice = CustomerInvoice::where('company_id', $companyId)->lockForUpdate()->findOrFail($allocation->customer_invoice_id);
-                abort_unless($invoice->currency === 'PGK', 422, 'Customer invoices must be in PGK until multi-currency settlement is implemented.');
+                abort_unless($invoice->currency === $document->currency, 422, 'Receipt and invoice currencies must match for allocation.');
                 abort_unless($invoice->status === 'posted' && (int) $invoice->customer_id === (int) $document->customer_id, 409, 'A receipt can only be allocated to posted invoices belonging to the same customer.');
                 if ((int) ($invoice->branch_id ?? 0) !== (int) ($document->branch_id ?? 0)) {
                     throw ValidationException::withMessages(['allocations' => 'Receipt and invoice branch attribution must match.']);
@@ -240,7 +263,9 @@ class CustomerReceiptController extends Controller
                 throw ValidationException::withMessages(['receipt' => 'Chart account 2500 must be a credit-normal liability account.']);
             }
 
-            $unallocated = round((float) $document->amount - $allocated, 2);
+            $allocatedCashBase = round((float) $allocations->sum('receipt_base_amount'), 2);
+            $unallocated = round((float) $document->amount - $allocatedCashBase, 2);
+            $fxDifference = round((float) $allocations->sum('fx_difference'), 2);
             $journal = JournalEntry::create([
                 'company_id' => $companyId,
                 'branch_id' => $document->branch_id,
@@ -260,8 +285,17 @@ class CustomerReceiptController extends Controller
             if ($allocated > 0) {
                 JournalLine::create([
                     'journal_entry_id' => $journal->id, 'account_id' => $ar->id,
-                    'description' => 'Settlement of customer invoices', 'debit' => 0, 'credit' => $allocated,
+                    'description' => 'Settlement of customer invoices at original carrying values', 'debit' => 0, 'credit' => $allocated,
                 ]);
+            }
+            if ($fxDifference > 0) {
+                $gain = Account::firstOrCreate(['company_id'=>$companyId,'account_code'=>'7100'],['name'=>'Realized foreign exchange gain','account_type'=>'income','normal_balance'=>'credit','is_control_account'=>false,'is_active'=>true]);
+                if ($gain->account_type !== 'income' || $gain->normal_balance !== 'credit') throw ValidationException::withMessages(['receipt'=>'Account 7100 must be a credit-normal income account.']);
+                JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$gain->id,'description'=>'Realized foreign exchange gain','debit'=>0,'credit'=>$fxDifference]);
+            } elseif ($fxDifference < 0) {
+                $loss = Account::firstOrCreate(['company_id'=>$companyId,'account_code'=>'7200'],['name'=>'Realized foreign exchange loss','account_type'=>'expense','normal_balance'=>'debit','is_control_account'=>false,'is_active'=>true]);
+                if ($loss->account_type !== 'expense' || $loss->normal_balance !== 'debit') throw ValidationException::withMessages(['receipt'=>'Account 7200 must be a debit-normal expense account.']);
+                JournalLine::create(['journal_entry_id'=>$journal->id,'account_id'=>$loss->id,'description'=>'Realized foreign exchange loss','debit'=>abs($fxDifference),'credit'=>0]);
             }
             if ($unallocated > 0) {
                 JournalLine::create([
