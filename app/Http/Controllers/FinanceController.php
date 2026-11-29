@@ -72,10 +72,22 @@ class FinanceController extends Controller {
         $data=$request->validate([
             'gst_registered'=>['required','boolean'],
             'gst_registration_number'=>['nullable','string','max:80','required_if:gst_registered,1'],
+            'gst_deferral_approved'=>['nullable','boolean'],
+            'gst_deferral_approval_reference'=>['nullable','string','max:120','required_if:gst_deferral_approved,1'],
+            'gst_deferral_effective_from'=>['nullable','date','required_if:gst_deferral_approved,1'],
+            'gst_deferral_effective_to'=>['nullable','date','after_or_equal:gst_deferral_effective_from'],
         ]);
+        $deferralApproved=(bool)($data['gst_deferral_approved']??false);
+        if($deferralApproved && !(bool)$data['gst_registered']) {
+            throw ValidationException::withMessages(['gst_deferral_approved'=>'Only a GST-registered company can record an import GST deferral approval.']);
+        }
         Company::whereKey($companyId)->update([
             'gst_registered'=>(bool)$data['gst_registered'],
             'gst_registration_number'=>$data['gst_registered'] ? ($data['gst_registration_number'] ?? null) : null,
+            'gst_deferral_approved'=>$deferralApproved,
+            'gst_deferral_approval_reference'=>$deferralApproved ? ($data['gst_deferral_approval_reference']??null) : null,
+            'gst_deferral_effective_from'=>$deferralApproved ? ($data['gst_deferral_effective_from']??null) : null,
+            'gst_deferral_effective_to'=>$deferralApproved ? ($data['gst_deferral_effective_to']??null) : null,
         ]);
         return back()->with('status','Company GST registration settings updated.');
     }
