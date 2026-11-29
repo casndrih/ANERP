@@ -38,7 +38,15 @@
 
 <section class="grid gap-5 xl:grid-cols-2">
 <div class="rounded-2xl bg-white p-5 shadow-sm"><h2 class="mb-3 font-semibold">Customers</h2><form method="POST" action="{{ route('finance.customers.store') }}" class="grid grid-cols-2 gap-2">@csrf
-<input name="code" required placeholder="Customer code" class="rounded-xl bg-slate-100 p-3"><input name="name" required placeholder="Customer name" class="rounded-xl bg-slate-100 p-3"><input name="tin" placeholder="TIN" class="rounded-xl bg-slate-100 p-3"><input name="email" type="email" placeholder="Email" class="rounded-xl bg-slate-100 p-3"><button class="col-span-2 rounded-full bg-slate-900 p-3 text-white">Add customer</button></form><div class="mt-3 text-sm text-slate-500">{{ $customers->count() }} customers</div></div>
+<input name="code" required placeholder="Customer code" class="rounded-xl bg-slate-100 p-3"><input name="name" required placeholder="Customer name" class="rounded-xl bg-slate-100 p-3"><input name="tin" placeholder="TIN" class="rounded-xl bg-slate-100 p-3"><input name="email" type="email" placeholder="Email" class="rounded-xl bg-slate-100 p-3"><button class="col-span-2 rounded-full bg-slate-900 p-3 text-white">Add customer</button></form><div class="mt-3 text-sm text-slate-500">{{ $customers->count() }} customers</div>
+<div class="mt-4 max-h-64 space-y-2 overflow-auto">
+@foreach($customers as $customer)
+<div class="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3">
+<div class="min-w-0"><p class="truncate font-medium">{{ $customer->name }}</p><p class="text-xs text-slate-500">{{ $customer->code }}</p></div>
+<a href="{{ route('finance.customers.statement', $customer) }}" class="shrink-0 rounded-full bg-white px-3 py-2 text-xs shadow-sm">Download statement CSV</a>
+</div>
+@endforeach
+</div></div>
 <div class="rounded-2xl bg-white p-5 shadow-sm"><h2 class="mb-3 font-semibold">Create customer invoice</h2><form method="POST" action="{{ route('finance.invoices.store') }}" class="grid grid-cols-2 gap-2">@csrf
 <select name="branch_id" class="rounded-xl bg-slate-100 p-3"><option value="">Company-wide record</option>@foreach($branches as $branch)<option value="{{ $branch->id }}">{{ $branch->name }}</option>@endforeach</select>
 <select name="customer_id" required class="rounded-xl bg-slate-100 p-3"><option value="">Customer</option>@foreach($customers as $c)<option value="{{ $c->id }}">{{ $c->name }}</option>@endforeach</select>
