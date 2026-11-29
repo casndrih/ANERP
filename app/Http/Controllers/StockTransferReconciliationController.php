@@ -29,6 +29,7 @@ class StockTransferReconciliationController extends Controller
         $transfers = $this->transfers($request)->get();
         $inTransit = $transfers->where('status', 'in_transit')->sortBy('dispatched_at')->values();
         $discrepancies = $transfers->where('status', 'received_with_discrepancy')->values();
+        $overdue = $inTransit->filter(fn ($transfer) => $transfer->dispatched_at && $transfer->dispatched_at->lte(now()->subHours(24)))->count();
 
         $summary = $discrepancies->groupBy(fn ($transfer) => $transfer->to_warehouse_id . ':' . $transfer->product_id)
             ->map(function ($items) {
@@ -44,7 +45,7 @@ class StockTransferReconciliationController extends Controller
                 ];
             })->sortByDesc('shortage')->values();
 
-        return view('inventory.transfers.reconciliation', compact('inTransit', 'discrepancies', 'summary'));
+        return view('inventory.transfers.reconciliation', compact('inTransit', 'discrepancies', 'summary', 'overdue'));
     }
 
     public function export(Request $request)
