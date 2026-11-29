@@ -17,6 +17,7 @@ use App\Http\Controllers\SupplierPaymentController;
 use App\Http\Controllers\SupplierGstWithholdingController;
 use App\Http\Controllers\CustomerReceiptController;
 use App\Http\Controllers\CustomerCreditNoteController;
+use App\Http\Controllers\CustomerDebitNoteController;
 use App\Http\Controllers\CustomerRefundController;
 use App\Http\Controllers\CustomerStatementController;
 use App\Http\Controllers\CustomerReminderSettingsController;
@@ -158,6 +159,10 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/finance/credit-notes', [CustomerCreditNoteController::class, 'store'])->name('finance.credit-notes.store');
     Route::post('/finance/credit-notes/{creditNote}/post', [CustomerCreditNoteController::class, 'post'])->name('finance.credit-notes.post');
     Route::post('/finance/credit-notes/{creditNote}/cancel', [CustomerCreditNoteController::class, 'cancel'])->name('finance.credit-notes.cancel');
+    Route::get('/finance/debit-notes', [CustomerDebitNoteController::class, 'index'])->name('finance.debit-notes.index');
+    Route::post('/finance/debit-notes', [CustomerDebitNoteController::class, 'store'])->name('finance.debit-notes.store');
+    Route::post('/finance/debit-notes/{debitNote}/post', [CustomerDebitNoteController::class, 'post'])->name('finance.debit-notes.post');
+    Route::post('/finance/debit-notes/{debitNote}/cancel', [CustomerDebitNoteController::class, 'cancel'])->name('finance.debit-notes.cancel');
     Route::get('/finance/refunds', [CustomerRefundController::class, 'index'])->name('finance.refunds.index');
     Route::post('/finance/refunds', [CustomerRefundController::class, 'store'])->name('finance.refunds.store');
     Route::post('/finance/refunds/{refund}/post', [CustomerRefundController::class, 'post'])->name('finance.refunds.post');
