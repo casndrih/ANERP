@@ -35,8 +35,12 @@ class CustomerStatementController extends Controller
             ->where('customer_receipts.company_id', $companyId)
             ->where('customer_receipts.customer_id', $account->id)
             ->where('customer_invoices.customer_id', $account->id)
+            ->where('customer_invoices.company_id', $companyId)
+            ->where('customer_invoices.status', 'posted')
             ->where('customer_receipts.status', 'posted')
-            ->when($branchId, fn ($q) => $q->where('customer_receipts.branch_id', $branchId))
+            ->when($branchId, fn ($q) => $q
+                ->where('customer_receipts.branch_id', $branchId)
+                ->where('customer_invoices.branch_id', $branchId))
             ->get([
                 'customer_receipts.id', 'customer_receipts.receipt_number',
                 'customer_receipts.receipt_date', 'customer_receipts.description',
