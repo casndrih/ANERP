@@ -1,18 +1,18 @@
 <?php
 
-namespace App\\Http\\Controllers;
+namespace App\Http\Controllers;
 
-use App\\Models\\Product;
-use App\\Models\\PurchaseOrder;
-use App\\Models\\PurchaseOrderLine;
-use App\\Models\\Supplier;
-use App\\Models\\Warehouse;
-use App\\Support\\CompanyAuthorizer;
-use App\\Support\\InventoryLedger;
-use Illuminate\\Http\\Request;
-use Illuminate\\Support\\Facades\\DB;
-use Illuminate\\Validation\\Rule;
-use Illuminate\\Validation\\ValidationException;
+use App\Models\Product;
+use App\Models\PurchaseOrder;
+use App\Models\PurchaseOrderLine;
+use App\Models\Supplier;
+use App\Models\Warehouse;
+use App\Support\CompanyAuthorizer;
+use App\Support\InventoryLedger;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class WarehouseReplenishmentController extends Controller
 {
