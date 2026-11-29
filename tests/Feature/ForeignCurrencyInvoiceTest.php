@@ -25,7 +25,7 @@ final class ForeignCurrencyInvoiceTest extends TestCase
         ]);
         $rateId=DB::table('foreign_exchange_rates')->where('company_id',$company->id)->value('id');
 
-        $this->actingAs($creator)->withSession($this->session($company,$creator))
+        $this->actingAs($creator)->withSession($this->sessionData($company,$creator))
             ->post(route('finance.invoices.store'),[
                 'branch_id'=>$branch->id,'customer_id'=>$customer->id,'invoice_number'=>'FX-INV-001',
                 'invoice_date'=>'2026-11-29','due_date'=>'2026-12-15','revenue_account_id'=>$revenue->id,
@@ -76,7 +76,7 @@ final class ForeignCurrencyInvoiceTest extends TestCase
         return $user;
     }
 
-    private function session(Company $company,User $user): array
+    private function sessionData(Company $company,User $user): array
     {
         return ['active_company_id'=>$company->id,'mfa_verified_user_id'=>$user->id];
     }
