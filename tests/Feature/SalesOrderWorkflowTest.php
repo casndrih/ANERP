@@ -98,6 +98,60 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->assertDatabaseHas('sales_orders', ['order_number' => 'SO-RES-2', 'status' => 'draft']);
     }
 
+    public function test_fulfilled_order_supports_partial_dispatches_and_proof_of_delivery_without_over_dispatch(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = $this->fixture();
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 5, 3, $creator->id, 'dispatch_opening');
+
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->post(route('sales.orders.store'), [
+                'warehouse_id' => $warehouse->id, 'customer_id' => $customer->id,
+                'order_number' => 'SO-DISPATCH-1', 'order_date' => '2026-11-29',
+                'gst_treatment' => 'out_of_scope', 'lines' => [
+                    ['product_id' => $product->id, 'quantity' => 2, 'unit_price' => 10],
+                ],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $order = SalesOrder::where('order_number', 'SO-DISPATCH-1')->firstOrFail();
+        $this->actingAs($approver)->withSession($this->sessionData($company, $approver))
+            ->post(route('sales.orders.approve', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.orders.fulfill', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-001', 'carrier_name' => 'Local Transport',
+                'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 1.25]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number', 'DN-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.pod', $dispatch->id), [
+                'received_by' => 'Site Receiver', 'pod_reference' => 'SIGNED-DN-001',
+                'pod_notes' => 'All cartons received in good condition.',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_dispatches', [
+            'id' => $dispatch->id, 'status' => 'delivered',
+            'received_by' => 'Site Receiver', 'pod_reference' => 'SIGNED-DN-001',
+        ]);
+
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-002',
+                'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 0.75]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-003',
+                'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 0.01]],
+            ])->assertSessionHasErrors('lines');
+
+        self::assertSame(2, \App\Models\SalesDispatch::where('sales_order_id', $order->id)->count());
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Sales Workflow Co', 'is_active' => true, 'gst_registered' => true, 'gst_registration_number' => 'GST-CO-100']);
