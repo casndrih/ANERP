@@ -114,7 +114,7 @@ class SalesDispatchController extends Controller
                 $binBalance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                     ->where('warehouse_id', $order->warehouse_id)->where('warehouse_bin_id', $bin->id)
                     ->where('product_id', $line->orderLine->product_id)
-                    ->selectRaw('COALESCE(SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\') THEN -quantity ELSE 0 END),0) AS balance')->value('balance');
+                    ->selectRaw('COALESCE(SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\',\'quarantine_release_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\',\'quarantine_out\') THEN -quantity ELSE 0 END),0) AS balance')->value('balance');
                 if ((float) $data['quantity'] > $binBalance + 0.0005) throw ValidationException::withMessages(['quantity' => 'The selected bin does not contain enough of this SKU. Bin balance: '.$binBalance.'.']);
                 DB::table('stock_bin_movements')->insert([
                     'company_id' => $companyId, 'warehouse_id' => $order->warehouse_id, 'warehouse_bin_id' => $bin->id,
