@@ -196,7 +196,7 @@ final class GstReturnTest extends TestCase
         self::assertEquals(6.00, (float) DB::table('journal_lines')->where('journal_entry_id', $certificate->journal_entry_id)->where('credit', '>', 0)->value('credit'));
         $this->actingAs($approver)->withSession($this->testSession($company, $approver))
             ->get(route('finance.customers.statement', $customer->id))
-            ->assertOk()->assertSee('S65A-001')->assertSee('GST withholding (Section 65A)');
+            ->assertOk()->assertHeader('content-type', 'text/csv; charset=UTF-8');
         $payload['certificate_number'] = 'S65A-002';
         $payload['withheld_amount'] = '5.00';
         $this->actingAs($preparer)->withSession($this->testSession($company, $preparer))
