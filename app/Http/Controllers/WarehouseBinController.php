@@ -236,7 +236,7 @@ class WarehouseBinController extends Controller
                 }
                 $status = 'released';
             } else {
-                $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $warehouse->id, (int) $product->id, true);
+                $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $warehouse->id, (int) $product->id);
                 if ($quantity > $warehouseOnHand + 0.0005) throw ValidationException::withMessages(['case' => 'Warehouse on-hand is below the quarantined quantity; disposal is blocked.']);
                 $unitCost = (float) (DB::table('inventory_cost_balances')->where('company_id', $companyId)->where('warehouse_id', $warehouse->id)->where('product_id', $product->id)->value('average_unit_cost') ?? $product->standard_cost);
                 InventoryLedger::record($companyId, (int) $warehouse->id, (int) $product->id, 'adjustment_out', $quantity, $unitCost, (int) $request->user()->id, 'quarantine_disposal', $caseId, $data['resolution_notes']);
