@@ -82,17 +82,28 @@ class SendCustomerOverdueReminders extends Command
             }
 
             $amount = round((float) $overdue->sum('balance'), 2);
-            $reminderId = DB::table('customer_statement_reminders')->insertGetId([
-                'company_id' => $customer->company_id,
-                'customer_id' => $customer->id,
-                'reminder_date' => $date,
-                'recipient_email' => $customer->email,
-                'overdue_invoice_count' => $overdue->count(),
-                'overdue_amount' => $amount,
-                'status' => 'pending',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            DB::table('customer_statement_reminders')->updateOrInsert(
+                [
+                    'company_id' => $customer->company_id,
+                    'customer_id' => $customer->id,
+                    'reminder_date' => $date,
+                ],
+                [
+                    'recipient_email' => $customer->email,
+                    'overdue_invoice_count' => $overdue->count(),
+                    'overdue_amount' => $amount,
+                    'status' => 'pending',
+                    'failure_reason' => null,
+                    'sent_at' => null,
+                    'updated_at' => now(),
+                    'created_at' => now(),
+                ]
+            );
+            $reminderId = DB::table('customer_statement_reminders')
+                ->where('company_id', $customer->company_id)
+                ->where('customer_id', $customer->id)
+                ->where('reminder_date', $date)
+                ->value('id');
 
             $lines = $overdue->map(function (array $row) {
                 $invoice = $row['invoice'];
