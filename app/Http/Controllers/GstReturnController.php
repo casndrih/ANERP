@@ -33,7 +33,7 @@ class GstReturnController extends Controller
             'period_from' => ['required', 'date'], 'period_to' => ['required', 'date', 'after_or_equal:period_from'],
             'frequency' => ['required', 'in:monthly,quarterly'],
             'section65a_credit' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
-            'section65a_reference' => ['required_if:section65a_credit,>,0', 'nullable', 'string', 'max:120'],
+            'section65a_reference' => ['nullable', 'string', 'max:120'],
         ]);
         $from = Carbon::parse($data['period_from'])->startOfDay();
         $to = Carbon::parse($data['period_to'])->startOfDay();
