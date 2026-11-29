@@ -97,6 +97,7 @@ class GstReturnController extends Controller
             $summary['g1_line_13_output_debits_pgk'] = $line13;
             $summary['g1_line_14_input_credits_pgk'] = $line12;
             $summary['g1_line_15_gst_payable_refundable_pgk'] = $line15;
+            $summary['g1_line_16_section65a_credit_pgk'] = $section65aCredit;
             $summary['section65a_credit_allowable_pgk'] = $section65aCredit;
             $summary['section65a_certificate_evidence'] = $section65aCertificates->map(fn ($certificate) => [
                 'certificate_number' => $certificate->certificate_number,
