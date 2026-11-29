@@ -34,6 +34,12 @@ class GstReturnController extends Controller
             'frequency' => ['required', 'in:monthly,quarterly'],
             'section65a_credit' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
             'section65a_reference' => ['nullable', 'string', 'max:120'],
+            'deferred_import_liability' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
+            'exempt_input_adjustment' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
+            'private_use_input_adjustment' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
+            'adjustment_evidence_reference' => ['nullable', 'string', 'max:120'],
+            'province_sales' => ['nullable', 'array'],
+            'province_sales.*' => ['nullable', 'numeric', 'min:0', 'decimal:0,2'],
         ]);
         $from = Carbon::parse($data['period_from'])->startOfDay();
         $to = Carbon::parse($data['period_to'])->startOfDay();
@@ -52,20 +58,36 @@ class GstReturnController extends Controller
                 throw ValidationException::withMessages(['period_from' => 'A return already exists for this company, branch and period. Use an adjustment return for post-filing corrections.']);
             }
             $s = $this->calculate($companyId, $branchId, $from, $to);
+            $deferredImport = round((float) ($data['deferred_import_liability'] ?? 0), 2);
+            $exemptAdjustment = round((float) ($data['exempt_input_adjustment'] ?? 0), 2);
+            $privateAdjustment = round((float) ($data['private_use_input_adjustment'] ?? 0), 2);
+            if (($deferredImport + $exemptAdjustment + $privateAdjustment) > 0 && blank($data['adjustment_evidence_reference'] ?? null)) {
+                throw ValidationException::withMessages(['adjustment_evidence_reference' => 'Provide the approved deferral reference or supporting input-adjustment workpaper reference.']);
+            }
+            $provinceSales = $this->buildProvinceSchedule($data['province_sales'] ?? [], $s['summary']['taxable_sales_pgk'], $s['summary']['net_payable_pgk']);
             $section65aCredit = round((float) ($data['section65a_credit'] ?? 0), 2);
             if ($section65aCredit > 0 && blank($data['section65a_reference'] ?? null)) {
                 throw ValidationException::withMessages(['section65a_reference' => 'Record the supporting IRC withholding certificate or reference for a Section 65A credit.']);
             }
             $summary = $s['summary'];
+            $summary['deferred_import_liability_pgk'] = $deferredImport;
+            $summary['input_gst_before_adjustments_pgk'] = $s['input_before_adjustments'];
+            $summary['exempt_sales_input_adjustment_pgk'] = $exemptAdjustment;
+            $summary['private_use_input_adjustment_pgk'] = $privateAdjustment;
+            $summary['input_credits_line12_pgk'] = round($s['input_before_adjustments'] + $deferredImport - $exemptAdjustment - $privateAdjustment, 2);
             $summary['section65a_credit_allowable_pgk'] = $section65aCredit;
-            $summary['net_payable_pgk'] = round($s['output'] - $s['input'] - $section65aCredit, 2);
+            $summary['net_payable_pgk'] = round($s['output'] + $deferredImport - $summary['input_credits_line12_pgk'], 2);
+            $summary['provincial_sales'] = $provinceSales;
             DB::table('gst_returns')->insert([
                 'company_id' => $companyId, 'branch_id' => $branchId, 'scope_key' => $branchId ? 'branch:'.$branchId : 'company',
                 'period_from' => $from->toDateString(), 'period_to' => $to->toDateString(),
                 'frequency' => $data['frequency'], 'due_date' => $to->copy()->addMonthNoOverflow()->day(21)->toDateString(),
-                'output_gst' => $s['output'], 'input_gst' => $s['input'], 'section65a_credit' => $section65aCredit,
+                'output_gst' => round($s['output'] + $deferredImport, 2), 'input_gst' => $summary['input_credits_line12_pgk'], 'section65a_credit' => $section65aCredit,
+                'deferred_import_liability' => $deferredImport, 'exempt_input_adjustment' => $exemptAdjustment,
+                'private_use_input_adjustment' => $privateAdjustment, 'adjustment_evidence_reference' => $data['adjustment_evidence_reference'] ?? null,
+                'province_schedule' => json_encode($provinceSales, JSON_THROW_ON_ERROR),
                 'section65a_reference' => $data['section65a_reference'] ?? null,
-                'net_payable' => round($s['output'] - $s['input'] - $section65aCredit, 2),
+                'net_payable' => $summary['net_payable_pgk'],
                 'ledger_output_gst' => $s['ledger_output'], 'ledger_input_gst' => $s['ledger_input'],
                 'output_difference' => $s['output_diff'], 'input_difference' => $s['input_diff'],
                 'reconciliation_status' => $s['status'],
@@ -118,10 +140,14 @@ class GstReturnController extends Controller
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->find($gstReturn);
         abort_unless($r, 404);
         $schedule = json_decode($r->supporting_schedule, true, 512, JSON_THROW_ON_ERROR);
-        return response()->streamDownload(function () use ($schedule) {
+        $provinceRows = json_decode($r->province_schedule ?? '[]', true, 512, JSON_THROW_ON_ERROR);
+        $summary = json_decode($r->summary_snapshot, true, 512, JSON_THROW_ON_ERROR);
+        return response()->streamDownload(function () use ($schedule, $provinceRows, $summary) {
             $f = fopen('php://output', 'w');
-            fputcsv($f, ['Document type', 'Document number', 'Date', 'Net PGK', 'GST PGK']);
+            fputcsv($f, ['Schedule', 'Document / Province', 'Date', 'Taxable sales / Net PGK', 'GST PGK']);
+            foreach ($summary as $key => $value) if (is_scalar($value)) fputcsv($f, ['G1 summary', $key, '', $value, '']);
             foreach ($schedule as $type => $rows) foreach ($rows as $row) fputcsv($f, [$type, $row['number'], $row['date'], $row['net'], $row['gst']]);
+            foreach ($provinceRows as $row) fputcsv($f, ['Sales by province', $row['province'], '', $row['taxable_sales'], $row['gst_allocated']]);
             fclose($f);
         }, 'ANERP-GST-supporting-schedule.csv');
     }
@@ -135,36 +161,36 @@ class GstReturnController extends Controller
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('debit_note_date', [$from->toDateString(), $to->toDateString()]);
         $credit = DB::table('customer_credit_notes')->where('company_id', $companyId)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('credit_note_date', [$from->toDateString(), $to->toDateString()]);
-        $output = (float) (clone $sales)->where('gst_treatment', 'standard')->sum('gst_amount')
-            + (float) (clone $debit)->where('gst_treatment', 'standard')->sum('gst_amount')
-            - (float) (clone $credit)->where('gst_treatment', 'standard')->sum('gst_amount');
-        
-        $salesNet = (float) (clone $sales)->sum('amount') + (float) (clone $debit)->sum('amount') - (float) (clone $credit)->sum('amount');
-        $taxableSales = (float) (clone $sales)->where('gst_treatment', 'standard')->sum('amount')
-            + (float) (clone $debit)->where('gst_treatment', 'standard')->sum('amount')
-            - (float) (clone $credit)->where('gst_treatment', 'standard')->sum('amount');
+
+        // IRC G1 is invoice-basis: line 1 includes GST, and line 6 is line 5 divided by eleven.
+        $totalSales = (float) (clone $sales)->sum('amount') + (float) (clone $debit)->sum('amount') - (float) (clone $credit)->sum('amount');
         $exemptSales = (float) (clone $sales)->where('gst_treatment', 'exempt')->sum('amount')
             + (float) (clone $debit)->where('gst_treatment', 'exempt')->sum('amount')
             - (float) (clone $credit)->where('gst_treatment', 'exempt')->sum('amount');
         $zeroRatedSales = (float) (clone $sales)->where('gst_treatment', 'zero_rated')->sum('amount')
             + (float) (clone $debit)->where('gst_treatment', 'zero_rated')->sum('amount')
             - (float) (clone $credit)->where('gst_treatment', 'zero_rated')->sum('amount');
+        $taxableSales = round($totalSales - $exemptSales - $zeroRatedSales, 2);
+        abort_if($taxableSales < -0.01, 422, 'Credit notes exceed sales for this GST period.');
+        $output = round(max(0, $taxableSales) / 11, 2);
+
         $bills = DB::table('supplier_bills')->where('company_id', $companyId)->where('status', 'posted')->where('input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->whereBetween('bill_date', [$from->toDateString(), $to->toDateString()]);
         $scn = DB::table('supplier_credit_notes')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_credit_notes.supplier_bill_id')->where('supplier_credit_notes.company_id', $companyId)->where('supplier_credit_notes.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('supplier_credit_notes.branch_id', $branchId))->whereBetween('supplier_credit_notes.credit_note_date', [$from->toDateString(), $to->toDateString()]);
         $stockReturns = DB::table('supplier_stock_returns')->join('supplier_bills', 'supplier_bills.id', '=', 'supplier_stock_returns.supplier_bill_id')->where('supplier_stock_returns.company_id', $companyId)->where('supplier_stock_returns.status', 'posted')->where('supplier_bills.input_tax_credit_eligible', true)
             ->when($branchId, fn ($q) => $q->where('supplier_stock_returns.branch_id', $branchId))->whereBetween('supplier_stock_returns.return_date', [$from->toDateString(), $to->toDateString()]);
-        $input = (float) (clone $bills)->sum('gst_amount') - (float) (clone $scn)->sum('gst_amount') - (float) (clone $stockReturns)->sum('gst_amount');
-        $eligiblePurchases = (float) (clone $bills)->sum('net_amount') - (float) (clone $scn)->sum('supplier_credit_notes.net_amount') - (float) (clone $stockReturns)->sum('supplier_stock_returns.net_amount');
-        $section65a = 0.0; // G1 line 16 is a credit for GST withheld from this taxpayer's sales, not its G2 supplier remittances.
+        $inputBeforeAdjustments = (float) (clone $bills)->sum('gst_amount')
+            - (float) (clone $scn)->sum('supplier_credit_notes.gst_amount')
+            - (float) (clone $stockReturns)->sum('supplier_stock_returns.gst_amount');
+
         $ledger = DB::table('journal_lines')->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
             ->join('accounts', 'accounts.id', '=', 'journal_lines.account_id')->where('journal_entries.company_id', $companyId)
             ->where('journal_entries.status', 'posted')->when($branchId, fn ($q) => $q->where('journal_entries.branch_id', $branchId))
             ->whereBetween('journal_entries.journal_date', [$from->toDateString(), $to->toDateString()]);
         $ledgerOutput = (float) (clone $ledger)->where('accounts.account_code', '2100')->selectRaw('COALESCE(SUM(journal_lines.credit-journal_lines.debit),0) as v')->value('v');
         $ledgerInput = (float) (clone $ledger)->where('accounts.account_code', '1300')->selectRaw('COALESCE(SUM(journal_lines.debit-journal_lines.credit),0) as v')->value('v');
-        $od = round($ledgerOutput - $output, 2); $id = round($ledgerInput - $input, 2);
+        $od = round($ledgerOutput - $output, 2); $id = round($ledgerInput - $inputBeforeAdjustments, 2);
         $schedule = [
             'sales_invoices' => $this->rows(clone $sales, 'invoice_number', 'invoice_date'),
             'customer_debit_notes' => $this->rows(clone $debit, 'debit_note_number', 'debit_note_date'),
@@ -173,11 +199,70 @@ class GstReturnController extends Controller
             'supplier_credit_notes' => $this->rows((clone $scn)->select('supplier_credit_notes.*'), 'credit_note_number', 'credit_note_date'),
             'supplier_stock_returns' => $this->rows((clone $stockReturns)->select('supplier_stock_returns.*'), 'return_number', 'return_date'),
         ];
-        return ['output' => round($output, 2), 'input' => round($input, 2), 'section65a' => round($section65a, 2),
-            'ledger_output' => round($ledgerOutput, 2), 'ledger_input' => round($ledgerInput, 2), 'output_diff' => $od, 'input_diff' => $id,
+        return [
+            'output' => $output, 'input' => round($inputBeforeAdjustments, 2),
+            'input_before_adjustments' => round($inputBeforeAdjustments, 2),
+            'ledger_output' => round($ledgerOutput, 2), 'ledger_input' => round($ledgerInput, 2),
+            'output_diff' => $od, 'input_diff' => $id,
             'status' => abs($od) <= .01 && abs($id) <= .01 ? 'reconciled' : 'mismatch',
-            'summary' => ['total_sales_pgk' => round($salesNet, 2), 'taxable_sales_pgk' => round($taxableSales, 2), 'exempt_sales_pgk' => round($exemptSales, 2), 'zero_rated_sales_pgk' => round($zeroRatedSales, 2), 'eligible_purchases_pgk' => round($eligiblePurchases, 2), 'output_gst_pgk' => round($output, 2), 'eligible_input_gst_pgk' => round($input, 2), 'section65a_credit_allowable_pgk' => 0.0, 'net_payable_before_line16_pgk' => round($output - $input, 2)],
-            'schedule' => $schedule];
+            'summary' => [
+                'g1_line_1_total_sales_pgk' => round($totalSales, 2),
+                'g1_line_2_exempt_sales_pgk' => round($exemptSales, 2),
+                'g1_line_3_zero_rated_sales_pgk' => round($zeroRatedSales, 2),
+                'g1_line_5_taxable_sales_pgk' => round($taxableSales, 2),
+                'taxable_sales_pgk' => round($taxableSales, 2),
+                'g1_line_6_output_debits_pgk' => $output,
+                'g1_line_7_deferred_import_liability_pgk' => 0.0,
+                'g1_line_8_input_gst_pgk' => round($inputBeforeAdjustments, 2),
+                'g1_line_9_exempt_sales_input_adjustment_pgk' => 0.0,
+                'g1_line_10_private_use_input_adjustment_pgk' => 0.0,
+                'g1_line_12_input_credits_pgk' => round($inputBeforeAdjustments, 2),
+                'g1_line_13_output_debits_pgk' => $output,
+                'g1_line_14_input_credits_pgk' => round($inputBeforeAdjustments, 2),
+                'g1_line_15_gst_payable_refundable_pgk' => round($output - $inputBeforeAdjustments, 2),
+                'g1_line_16_section65a_credit_pgk' => 0.0,
+                'total_sales_pgk' => round($totalSales, 2),
+                'exempt_sales_pgk' => round($exemptSales, 2),
+                'zero_rated_sales_pgk' => round($zeroRatedSales, 2),
+                'eligible_input_gst_pgk' => round($inputBeforeAdjustments, 2),
+                'net_payable_pgk' => round($output - $inputBeforeAdjustments, 2),
+            ],
+            'schedule' => $schedule,
+        ];
+    }
+
+    private function buildProvinceSchedule(array $provinceSales, float $taxableSales, float $gstPayable): array
+    {
+        $provinces = [
+            'Autonomous Region of Bougainville', 'Central', 'Chimbu', 'East New Britain', 'East Sepik',
+            'Eastern Highlands', 'Enga', 'Gulf', 'Hela', 'Jiwaka', 'Madang', 'Manus', 'Milne Bay',
+            'Morobe', 'National Capital District', 'New Ireland', 'Oro', 'Sandaun', 'Southern Highlands',
+            'West New Britain', 'Western Highlands', 'Western Province',
+        ];
+        foreach (array_keys($provinceSales) as $province) {
+            if (!in_array($province, $provinces, true)) {
+                throw ValidationException::withMessages(['province_sales' => 'Select a province from the PNG G1 provincial schedule.']);
+            }
+        }
+        $rows = [];
+        foreach ($provinces as $province) {
+            $amount = round((float) ($provinceSales[$province] ?? 0), 2);
+            if ($amount > 0) $rows[] = ['province' => $province, 'taxable_sales' => $amount, 'gst_allocated' => 0.0];
+        }
+        if ($gstPayable <= 0) return [];
+        $sum = round(array_sum(array_column($rows, 'taxable_sales')), 2);
+        if (abs($sum - $taxableSales) > 0.01) {
+            throw ValidationException::withMessages(['province_sales' => 'Provincial taxable sales must add up exactly to G1 line 5 taxable sales.']);
+        }
+        $allocated = 0.0;
+        foreach ($rows as $index => &$row) {
+            $row['gst_allocated'] = $index === array_key_last($rows)
+                ? round($gstPayable - $allocated, 2)
+                : round($gstPayable * $row['taxable_sales'] / max($taxableSales, 0.01), 2);
+            $allocated += $row['gst_allocated'];
+        }
+        unset($row);
+        return $rows;
     }
 
     private function rows($query, string $number, string $date): array
