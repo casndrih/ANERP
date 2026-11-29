@@ -130,6 +130,7 @@ class SalesDispatchController extends Controller
 
             $order = SalesOrder::where('company_id', $companyId)
                 ->lockForUpdate()->findOrFail($manifest->sales_order_id);
+            $dispatchTotals = [];
             foreach ($manifest->lines as $line) {
                 if ((float) $line->picked_quantity + 0.0005 < (float) $line->quantity) {
                     throw ValidationException::withMessages([
@@ -137,10 +138,13 @@ class SalesDispatchController extends Controller
                     ]);
                 }
                 $productId = (int) $line->orderLine->product_id;
-                $onHand = InventoryLedger::onHand($companyId, (int) $order->warehouse_id, $productId);
-                if ((float) $line->quantity > $onHand + 0.0005) {
+                $dispatchTotals[$productId] = ($dispatchTotals[$productId] ?? 0) + (float) $line->quantity;
+            }
+            foreach ($dispatchTotals as $productId => $requiredQuantity) {
+                $onHand = InventoryLedger::onHand($companyId, (int) $order->warehouse_id, (int) $productId);
+                if ($requiredQuantity > $onHand + 0.0005) {
                     throw ValidationException::withMessages([
-                        'stock' => 'Insufficient physical stock to dispatch '.$line->orderLine?->product?->name.'.',
+                        'stock' => 'Insufficient physical stock to dispatch '.$manifest->lines->first(fn ($line) => (int) $line->orderLine->product_id === (int) $productId)?->orderLine?->product?->name.'.',
                     ]);
                 }
             }
