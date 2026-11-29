@@ -194,6 +194,22 @@ class FinanceController extends Controller {
         DB::transaction(function() use($invoice,$companyId,$request,$branchId) {
             $doc=CustomerInvoice::where('company_id',$companyId)->when($branchId,fn($q)=>$q->where('branch_id',$branchId))->lockForUpdate()->findOrFail($invoice);
             abort_unless($doc->status==='draft',409,'Only draft customer invoices can be posted.');
+            if ($doc->sales_order_id) {
+                $orderLines = DB::table('sales_order_lines')->where('sales_order_id', $doc->sales_order_id)->get();
+                foreach ($orderLines as $orderLine) {
+                    $dispatched = (float) DB::table('sales_dispatch_lines')
+                        ->join('sales_dispatches', 'sales_dispatches.id', '=', 'sales_dispatch_lines.sales_dispatch_id')
+                        ->where('sales_dispatches.sales_order_id', $doc->sales_order_id)
+                        ->whereIn('sales_dispatches.status', ['dispatched', 'delivered'])
+                        ->where('sales_dispatch_lines.sales_order_line_id', $orderLine->id)
+                        ->sum('sales_dispatch_lines.quantity');
+                    if ($dispatched + 0.0005 < (float) $orderLine->quantity) {
+                        throw ValidationException::withMessages([
+                            'invoice' => 'This sales-order invoice cannot be posted until every order line has been dispatched in full.',
+                        ]);
+                    }
+                }
+            }
             abort_if((int)$doc->created_by===(int)$request->user()->id,403,'The invoice creator cannot post their own invoice.');
             $ar=Account::where('company_id',$companyId)->where('account_code','1100')->firstOrFail();
             $net=(float)($doc->net_amount ?? ((float)$doc->amount-(float)$doc->gst_amount));
