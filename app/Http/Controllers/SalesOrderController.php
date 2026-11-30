@@ -25,7 +25,7 @@ class SalesOrderController extends Controller
         CompanyAuthorizer::requirePermission($request, 'sales.view');
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
-        $orders = SalesOrder::with(['customer', 'warehouse', 'lines.product', 'invoice', 'dispatches.lines.orderLine.product', 'dispatches.podAttachments', 'binAllocations.orderLine.product', 'binAllocations.warehouseBin'])
+        $orders = SalesOrder::with(['customer', 'warehouse', 'lines.product', 'invoice', 'dispatches.lines.orderLine.product', 'dispatches.podAttachments', 'dispatches.variances.reporter', 'dispatches.variances.reviewer', 'dispatches.variances.sourceBin', 'dispatches.variances.quarantineBin', 'binAllocations.orderLine.product', 'binAllocations.warehouseBin'])
             ->where('company_id', $companyId)
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->latest('order_date')->paginate(25);

@@ -216,6 +216,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/orders/{order}/cancel', [SalesOrderController::class, 'cancel'])->name('sales.orders.cancel');
     Route::post('/sales/orders/{order}/dispatches', [SalesDispatchController::class, 'store'])->name('sales.dispatches.store');
     Route::get('/sales/dispatches/{dispatch}/pick-list.csv', [SalesDispatchController::class, 'exportPickList'])->name('sales.dispatches.pick-list.export');
+    Route::post('/sales/dispatches/{dispatch}/variances', [SalesDispatchController::class, 'reportVariance'])->name('sales.dispatches.variances.store');
+    Route::post('/sales/dispatch-variances/{variance}/approve', [SalesDispatchController::class, 'approveVariance'])->name('sales.dispatches.variances.approve');
+    Route::post('/sales/dispatch-variances/{variance}/reject', [SalesDispatchController::class, 'rejectVariance'])->name('sales.dispatches.variances.reject');
     Route::post('/sales/dispatches/{dispatch}/scans', [SalesDispatchController::class, 'scan'])->name('sales.dispatches.scan');
     Route::post('/sales/dispatches/{dispatch}/dispatch', [SalesDispatchController::class, 'dispatch'])->name('sales.dispatches.dispatch');
     Route::post('/sales/dispatches/{dispatch}/cancel', [SalesDispatchController::class, 'cancel'])->name('sales.dispatches.cancel');

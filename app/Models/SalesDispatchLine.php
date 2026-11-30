@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SalesDispatchLine extends Model
 {
@@ -13,4 +14,5 @@ class SalesDispatchLine extends Model
 
     public function dispatch(): BelongsTo { return $this->belongsTo(SalesDispatch::class, 'sales_dispatch_id'); }
     public function orderLine(): BelongsTo { return $this->belongsTo(SalesOrderLine::class, 'sales_order_line_id'); }
+    public function variances(): HasMany { return $this->hasMany(SalesDispatchVariance::class, 'sales_dispatch_line_id'); }
 }

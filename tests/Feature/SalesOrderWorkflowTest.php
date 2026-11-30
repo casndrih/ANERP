@@ -523,4 +523,158 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->assertDatabaseHas('sales_dispatches', ['dispatch_number'=>'DN-CANCEL-002','status'=>'prepared']);
     }
 
+
+    public function test_short_pick_variance_requires_independent_review_and_adjusts_only_the_missing_quantity(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'short_pick_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.store'), ['warehouse_id'=>$warehouse->id,'code'=>'PICK-SHORT','barcode'=>'BIN-SHORT','bin_type'=>'pick'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $bin = DB::table('warehouse_bins')->where('barcode','BIN-SHORT')->first();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.putaway'), ['warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'quantity'=>5])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        [$order, $manifest, $line] = $this->prepareVarianceDispatch(
+            $company, $warehouse, $customer, $product, $creator, $approver, $fulfiller, 5, 'SO-SHORT-001', 'DN-SHORT-001'
+        );
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.variances.store',$manifest->id), [
+                'sales_dispatch_line_id'=>$line->id,'variance_type'=>'short_pick','quantity'=>1,
+                'source_bin_barcode'=>$bin->barcode,'reason'=>'Two units could not be located in the assigned pick face.',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $variance = DB::table('sales_dispatch_variances')->where('sales_dispatch_id',$manifest->id)->first();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.variances.approve',$variance->id), ['review_notes'=>'Same person cannot review.'])
+            ->assertForbidden();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$manifest->id), [
+                'scan_code'=>$product->sku,'bin_barcode'=>$bin->barcode,'quantity'=>1,
+            ])->assertSessionHasErrors('variance');
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.dispatches.variances.reject',$variance->id), ['review_notes'=>'First report needs a verified count.'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_dispatch_variances',['id'=>$variance->id,'status'=>'rejected']);
+        $this->assertSame(10.0, InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.variances.store',$manifest->id), [
+                'sales_dispatch_line_id'=>$line->id,'variance_type'=>'short_pick','quantity'=>2,
+                'source_bin_barcode'=>$bin->barcode,'reason'=>'Confirmed two units missing after recount.',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $approvedVariance = DB::table('sales_dispatch_variances')->where('sales_dispatch_id',$manifest->id)->where('status','pending')->first();
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.dispatches.variances.approve',$approvedVariance->id), ['review_notes'=>'Verified missing stock; adjust warehouse inventory.'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        $line->refresh();
+        $this->assertSame(3.0,(float) DB::table('sales_dispatch_lines')->where('id',$line->id)->value('quantity'));
+        $this->assertSame(8.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $this->assertDatabaseHas('stock_bin_movements',[
+            'warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'movement_type'=>'cycle_count_out','quantity'=>2,
+            'reference_type'=>'dispatch_variance','reference_id'=>$approvedVariance->id,
+        ]);
+        $this->assertDatabaseHas('stock_movements',[
+            'company_id'=>$company->id,'product_id'=>$product->id,'movement_type'=>'adjustment_out',
+            'reference_type'=>'dispatch_short_pick','reference_id'=>$approvedVariance->id,
+        ]);
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$manifest->id),[
+                'scan_code'=>$product->sku,'bin_barcode'=>$bin->barcode,'quantity'=>3,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.dispatch',$manifest->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_dispatches',['id'=>$manifest->id,'status'=>'dispatched']);
+        $this->assertSame(5.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+    }
+
+    public function test_damaged_pick_variance_moves_stock_to_quarantine_only_after_independent_approval(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'damage_pick_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+        foreach ([['PICK-DAMAGE','BIN-DAMAGE','pick'],['HOLD-DAMAGE','BIN-HOLD-DAMAGE','quarantine']] as [$code,$barcode,$type]) {
+            $this->actingAs($fulfiller)->withSession($session($fulfiller))
+                ->post(route('inventory.bins.store'),['warehouse_id'=>$warehouse->id,'code'=>$code,'barcode'=>$barcode,'bin_type'=>$type])
+                ->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $pick = DB::table('warehouse_bins')->where('barcode','BIN-DAMAGE')->first();
+        $hold = DB::table('warehouse_bins')->where('barcode','BIN-HOLD-DAMAGE')->first();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.putaway'),['warehouse_bin_id'=>$pick->id,'product_id'=>$product->id,'quantity'=>5])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        [$order, $manifest, $line] = $this->prepareVarianceDispatch(
+            $company, $warehouse, $customer, $product, $creator, $approver, $fulfiller, 5, 'SO-DAMAGE-001', 'DN-DAMAGE-001'
+        );
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.variances.store',$manifest->id), [
+                'sales_dispatch_line_id'=>$line->id,'variance_type'=>'damaged','quantity'=>2,
+                'source_bin_barcode'=>$pick->barcode,'quarantine_bin_barcode'=>$hold->barcode,
+                'reason'=>'Two units have cracked housings and are not safe to ship.',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $variance = DB::table('sales_dispatch_variances')->where('sales_dispatch_id',$manifest->id)->first();
+        $this->assertSame(10.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $this->assertDatabaseMissing('stock_quarantine_cases',['reason'=>'Dispatch damage on '.$manifest->dispatch_number.': Two units have cracked housings and are not safe to ship.']);
+
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.dispatches.variances.approve',$variance->id), ['review_notes'=>'Inspected and verified; isolate from sellable stock.'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $approved = DB::table('sales_dispatch_variances')->where('id',$variance->id)->first();
+        $this->assertSame('approved',$approved->status);
+        $this->assertNotNull($approved->stock_quarantine_case_id);
+        $this->assertDatabaseHas('stock_quarantine_cases',[
+            'id'=>$approved->stock_quarantine_case_id,'status'=>'open','quantity'=>2,'source_bin_id'=>$pick->id,'quarantine_bin_id'=>$hold->id,
+        ]);
+        $this->assertDatabaseHas('stock_bin_movements',[
+            'warehouse_bin_id'=>$pick->id,'product_id'=>$product->id,'movement_type'=>'quarantine_out','quantity'=>2,
+        ]);
+        $this->assertDatabaseHas('stock_bin_movements',[
+            'warehouse_bin_id'=>$hold->id,'product_id'=>$product->id,'movement_type'=>'quarantine_in','quantity'=>2,
+        ]);
+        $this->assertSame(10.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $this->assertSame(3.0,(float) DB::table('sales_dispatch_lines')->where('id',$line->id)->value('quantity'));
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$manifest->id),[
+                'scan_code'=>$product->sku,'bin_barcode'=>$pick->barcode,'quantity'=>3,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.dispatch',$manifest->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame(7.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $this->assertDatabaseHas('sales_dispatches',['id'=>$manifest->id,'status'=>'dispatched']);
+    }
+
+
+    private function prepareVarianceDispatch(
+        Company $company, Warehouse $warehouse, Customer $customer, Product $product,
+        User $creator, User $approver, User $fulfiller, float $quantity,
+        string $orderNumber, string $dispatchNumber
+    ): array {
+        $session = fn ($user) => $this->sessionData($company, $user);
+        $this->actingAs($creator)->withSession($session($creator))
+            ->post(route('sales.orders.store'), [
+                'warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>$orderNumber,
+                'order_date'=>'2026-12-01','gst_treatment'=>'out_of_scope',
+                'lines'=>[['product_id'=>$product->id,'quantity'=>$quantity,'unit_price'=>10]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $order = SalesOrder::where('order_number',$orderNumber)->firstOrFail();
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.orders.fulfill',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.store',$order->id), [
+                'dispatch_number'=>$dispatchNumber,'lines'=>[['sales_order_line_id'=>$line->id,'quantity'=>$quantity]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number',$dispatchNumber)->firstOrFail();
+        $dispatchLine = DB::table('sales_dispatch_lines')->where('sales_dispatch_id',$dispatch->id)->where('sales_order_line_id',$line->id)->first();
+        return [$order,$dispatch,$dispatchLine];
+    }
+
 }

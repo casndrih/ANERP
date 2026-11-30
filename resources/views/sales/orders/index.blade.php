@@ -59,7 +59,49 @@
 <div class="text-slate-500">{{ $manifest->carrier_name }} {{ $manifest->vehicle_reference ? '· '.$manifest->vehicle_reference : '' }}</div>
 @foreach($manifest->lines as $manifestLine)<div>{{ $manifestLine->orderLine?->product?->name }} · {{ number_format((float)$manifestLine->quantity,3) }}</div>@endforeach
 @if($manifest->status==='prepared')
-<div class="mt-2 space-y-1">@foreach($manifest->lines as $manifestLine)<div class="flex justify-between gap-2"><span>{{ $manifestLine->orderLine?->product?->sku }} · {{ $manifestLine->orderLine?->product?->name }}</span><strong>{{ number_format((float)$manifestLine->picked_quantity,3) }} / {{ number_format((float)$manifestLine->quantity,3) }} picked</strong></div>@endforeach</div>
+<div class="mt-2 space-y-1">@foreach($manifest->lines as $manifestLine)
+<div class="rounded-lg bg-white p-2">
+<div class="flex flex-wrap justify-between gap-2"><span>{{ $manifestLine->orderLine?->product?->sku }} · {{ $manifestLine->orderLine?->product?->name }}</span><strong>{{ number_format((float)$manifestLine->picked_quantity,3) }} / {{ number_format((float)$manifestLine->quantity,3) }} picked</strong></div>
+<form method="POST" action="{{ route('sales.dispatches.variances.store',$manifest->id) }}" class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">@csrf
+<input type="hidden" name="sales_dispatch_line_id" value="{{ $manifestLine->id }}">
+<select name="variance_type" required class="rounded-lg bg-slate-100 p-2"><option value="short_pick">Short pick / missing stock</option><option value="damaged">Damaged stock</option></select>
+<input name="quantity" type="number" min="0.001" step="0.001" required placeholder="Variance quantity" class="rounded-lg bg-slate-100 p-2">
+<input name="source_bin_barcode" maxlength="120" placeholder="Source bin barcode (when bins configured)" class="rounded-lg bg-slate-100 p-2">
+<input name="quarantine_bin_barcode" maxlength="120" placeholder="Quarantine bin barcode (damaged only)" class="rounded-lg bg-slate-100 p-2">
+<input name="reason" required maxlength="1000" placeholder="Reason / condition observed" class="rounded-lg bg-slate-100 p-2 sm:col-span-2">
+<button class="w-fit rounded-full bg-amber-600 px-3 py-1.5 text-white">Report short-pick / damage</button>
+</form>
+</div>
+@endforeach</div>
+@if($manifest->variances->where('status','pending')->isNotEmpty())
+<div class="mt-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">Picking is paused on lines with pending discrepancies until an independent reviewer decides each report.</div>
+@endif
+@if($manifest->variances->isNotEmpty())
+<div class="mt-2 space-y-2">
+<strong class="block text-xs">Discrepancy review history</strong>
+@foreach($manifest->variances as $variance)
+<div class="rounded-lg bg-white p-2">
+<div class="flex flex-wrap justify-between gap-2"><strong>{{ str_replace('_',' ',$variance->variance_type) }} · {{ number_format((float)$variance->quantity,3) }}</strong><span class="font-semibold capitalize">{{ $variance->status }}</span></div>
+<div class="text-slate-600">{{ $variance->reason }}</div>
+<div class="text-[11px] text-slate-500">Reported by {{ $variance->reporter?->name }} @if($variance->reviewer) · Reviewed by {{ $variance->reviewer->name }} @endif</div>
+@if($variance->stock_quarantine_case_id)<div class="text-[11px] text-slate-600">Quarantine case #{{ $variance->stock_quarantine_case_id }} awaits separate disposition.</div>@endif
+@if($variance->status==='pending')
+<div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+<form method="POST" action="{{ route('sales.dispatches.variances.approve',$variance->id) }}" class="space-y-1">@csrf
+<input name="review_notes" required maxlength="1000" placeholder="Approval notes" class="w-full rounded-lg bg-slate-100 p-2">
+<button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Approve discrepancy</button>
+</form>
+<form method="POST" action="{{ route('sales.dispatches.variances.reject',$variance->id) }}" class="space-y-1">@csrf
+<input name="review_notes" required maxlength="1000" placeholder="Reason for rejection" class="w-full rounded-lg bg-slate-100 p-2">
+<button class="rounded-full bg-white px-3 py-1.5 text-red-700 shadow-sm">Reject report</button>
+</form>
+</div>
+@endif
+@if($variance->review_notes)<div class="mt-1 text-[11px] text-slate-500">Review: {{ $variance->review_notes }}</div>@endif
+</div>
+@endforeach
+</div>
+@endif
 <form method="POST" action="{{ route('sales.dispatches.scan',$manifest->id) }}" class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_90px_auto]">@csrf
 <input name="scan_code" required maxlength="120" autofocus placeholder="Scan SKU, GTIN or barcode alias" class="min-w-0 rounded-lg bg-white p-2">
 <input name="bin_barcode" maxlength="120" placeholder="Bin barcode (required when bins configured)" class="min-w-0 rounded-lg bg-white p-2">
