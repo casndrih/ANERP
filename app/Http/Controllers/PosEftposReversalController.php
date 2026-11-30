@@ -163,13 +163,16 @@ class PosEftposReversalController extends Controller
         CompanyAuthorizer::requirePermission($request, 'finance.create');
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
-        $document = DB::table('pos_eftpos_reversal_cases')->where('company_id', $companyId)
-            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->lockForUpdate()->find($case);
-        abort_unless($document && $document->status === 'draft'
-            && (int) $document->created_by === (int) $request->user()->id, 409,
-            'Only the creator can cancel their own draft reversal case.');
-        DB::table('pos_eftpos_reversal_cases')->where('id', $document->id)
-            ->update(['status' => 'cancelled', 'updated_at' => now()]);
+        DB::transaction(function () use ($case, $companyId, $branchId, $request) {
+            $document = DB::table('pos_eftpos_reversal_cases')->where('company_id', $companyId)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->lockForUpdate()->find($case);
+            abort_unless($document && $document->status === 'draft'
+                && (int) $document->created_by === (int) $request->user()->id, 409,
+                'Only the creator can cancel their own draft reversal case.');
+            DB::table('pos_eftpos_reversal_cases')->where('id', $document->id)
+                ->update(['status' => 'cancelled', 'updated_at' => now()]);
+        });
         return back()->with('status', 'EFTPOS reversal case cancelled.');
     }
 }

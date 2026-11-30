@@ -291,6 +291,107 @@ final class PosSessionTest extends TestCase
             ])->assertRedirect()->assertSessionHasErrors('eftpos_transaction_ids');
     }
 
+
+    public function test_post_settlement_eftpos_reversal_requires_independent_finance_approval_and_posts_balanced_bank_debit(): void
+    {
+        [$company, $branch, $warehouse, $cashDrawer, $customer, $cashier, $manager, $invoice] = $this->fixture();
+        $bankLedger = Account::create([
+            'company_id' => $company->id, 'account_code' => '1001', 'name' => 'Operating Bank',
+            'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true,
+        ]);
+        $settlementBank = BankAccount::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'account_id' => $bankLedger->id,
+            'code' => 'BANK-REVERSAL', 'name' => 'Operating Bank', 'currency' => 'PGK', 'is_active' => true,
+        ]);
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $warehouse->id, 'cash_bank_account_id' => $cashDrawer->id,
+                'session_number' => 'TILL-REVERSAL-001', 'opening_float' => 0,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $session = DB::table('pos_sessions')->where('session_number', 'TILL-REVERSAL-001')->first();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.sale', $session->id), [
+                'invoice_id' => $invoice->id, 'transaction_number' => 'POS-REVERSAL-001',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Example Acquirer',
+                'eftpos_authorization_code' => 'AUTH-REV-001',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $transaction = DB::table('pos_transactions')->where('transaction_number', 'POS-REVERSAL-001')->first();
+        $receipt = DB::table('customer_receipts')->where('id', $transaction->customer_receipt_id)->first();
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.store'), [
+                'destination_bank_account_id' => $settlementBank->id, 'settlement_reference' => 'BATCH-REVERSAL-001',
+                'settlement_date' => '2026-12-01', 'fee_amount' => 0,
+                'eftpos_transaction_ids' => [$transaction->id],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $settlement = DB::table('pos_eftpos_settlements')->where('settlement_reference', 'BATCH-REVERSAL-001')->first();
+        $this->actingAs($manager)->withSession($this->sessionData($company, $manager))
+            ->post(route('sales.pos.eftpos-settlements.post', $settlement->id))
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        config()->set('eftpos.webhook_secrets.example-acquirer', str_repeat('r', 48));
+        $payload = [
+            'event_id' => 'EVT-POST-SETTLEMENT-REVERSAL', 'event_type' => 'reversal.confirmed',
+            'pos_transaction_id' => $transaction->id, 'provider_reference' => 'ACQ-REV-001',
+            'amount' => (float) $transaction->amount, 'currency' => 'PGK',
+        ];
+        $raw = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        $headers = ['CONTENT_TYPE' => 'application/json',
+            'HTTP_X_ANERP_SIGNATURE' => hash_hmac('sha256', $raw, str_repeat('r', 48))];
+        $journalCount = DB::table('journal_entries')->where('company_id', $company->id)->count();
+        $this->call('POST', route('webhooks.eftpos.receive', 'example-acquirer'), [], [], [], $headers, $raw)
+            ->assertOk()->assertJson(['processing_status' => 'needs_reconciliation']);
+        self::assertSame($journalCount, DB::table('journal_entries')->where('company_id', $company->id)->count());
+        $this->assertDatabaseHas('pos_transactions', ['id' => $transaction->id, 'eftpos_provider_status' => 'reversed_after_settlement']);
+
+        $eventId = DB::table('pos_eftpos_provider_events')->where('event_id', 'EVT-POST-SETTLEMENT-REVERSAL')->value('id');
+        $casePayload = [
+            'provider_event_id' => $eventId, 'case_reference' => 'CB-CASE-001',
+            'reason_code' => 'fraud', 'reason' => 'Issuer confirmed cardholder dispute',
+            'evidence_reference' => 'DISPUTE-DOC-001', 'chargeback_date' => '2026-12-01',
+            'amount' => 110, 'provider_fee' => 5,
+        ];
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-reversals.store'), $casePayload)
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $case = DB::table('pos_eftpos_reversal_cases')->where('case_reference', 'CB-CASE-001')->first();
+        self::assertSame('draft', $case->status);
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-reversals.post', $case->id))->assertForbidden();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-reversals.store'), $casePayload)->assertStatus(409);
+
+        $this->actingAs($manager)->withSession($this->sessionData($company, $manager))
+            ->post(route('sales.pos.eftpos-reversals.post', $case->id))
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $posted = DB::table('pos_eftpos_reversal_cases')->where('id', $case->id)->first();
+        self::assertSame('posted', $posted->status);
+        self::assertNotNull($posted->journal_entry_id);
+        self::assertNotNull($posted->bank_transaction_id);
+        $clearing = Account::where('company_id', $company->id)->where('account_code', '1160')->firstOrFail();
+        $fees = Account::where('company_id', $company->id)->where('account_code', '6450')->firstOrFail();
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $clearing->id,
+            'debit' => '110.00', 'credit' => '0.00',
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $fees->id,
+            'debit' => '5.00', 'credit' => '0.00',
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $bankLedger->id,
+            'debit' => '0.00', 'credit' => '115.00',
+        ]);
+        $this->assertDatabaseHas('bank_transactions', [
+            'id' => $posted->bank_transaction_id, 'bank_account_id' => $settlementBank->id,
+            'direction' => 'out', 'amount' => '115.00', 'is_reconciled' => false,
+        ]);
+        $this->assertDatabaseHas('customer_receipts', ['id' => $receipt->id, 'status' => 'posted']);
+        self::assertSame($journalCount, DB::table('journal_entries')->where('company_id', $company->id)->count() - 1);
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'POS Co', 'is_active' => true]);
