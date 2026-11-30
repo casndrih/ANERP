@@ -262,8 +262,11 @@ class SalesDispatchController extends Controller
             $order = SalesOrder::where('company_id', $companyId)
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
                 ->lockForUpdate()->findOrFail($manifest->sales_order_id);
-            $scans = DB::table('sales_dispatch_pick_scans')->where('sales_dispatch_id', $manifest->id)
-                ->orderBy('id')->lockForUpdate()->get();
+            $scans = DB::table('sales_dispatch_pick_scans as scans')
+                ->join('sales_dispatch_lines as dispatch_lines', 'dispatch_lines.id', '=', 'scans.sales_dispatch_line_id')
+                ->where('scans.sales_dispatch_id', $manifest->id)
+                ->select('scans.*', 'dispatch_lines.sales_order_line_id')
+                ->orderBy('scans.id')->lockForUpdate()->get();
             $now = now();
 
             foreach ($scans->whereNotNull('warehouse_bin_id')->groupBy(fn ($scan) => $scan->warehouse_bin_id.'|'.$scan->product_id) as $group) {
