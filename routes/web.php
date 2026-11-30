@@ -211,6 +211,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/delivery-runs/{run}/start', [SalesDeliveryRunController::class, 'start'])->name('sales.delivery-runs.start');
     Route::post('/sales/delivery-runs/{run}/complete', [SalesDeliveryRunController::class, 'complete'])->name('sales.delivery-runs.complete');
     Route::post('/sales/delivery-runs/{run}/cancel', [SalesDeliveryRunController::class, 'cancel'])->name('sales.delivery-runs.cancel');
+    Route::post('/sales/delivery-runs/{run}/stops/{stop}/arrive', [SalesDeliveryRunController::class, 'arrive'])->name('sales.delivery-runs.stops.arrive');
+    Route::post('/sales/delivery-runs/{run}/stops/{stop}/fail', [SalesDeliveryRunController::class, 'fail'])->name('sales.delivery-runs.stops.fail');
+    Route::get('/sales/delivery-runs/{run}/sheet', [SalesDeliveryRunController::class, 'sheet'])->name('sales.delivery-runs.sheet');
     Route::get('/sales/orders', [SalesOrderController::class, 'index'])->name('sales.orders.index');
     Route::get('/sales/orders/backorders.csv', [SalesOrderController::class, 'exportBackorders'])->name('sales.orders.backorders.export');
     Route::get('/sales/price-lists', [CustomerPriceListController::class, 'index'])->name('sales.price-lists.index');

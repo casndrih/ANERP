@@ -902,6 +902,15 @@ class SalesDispatchController extends Controller
                 'pod_recorded_by' => $request->user()->id,
                 'delivered_at' => $data['delivered_at'] ?? now(),
             ]);
+            $deliveredAt = $data['delivered_at'] ?? now();
+            DB::table('sales_delivery_run_stops')->where('sales_dispatch_id', $manifest->id)
+                ->whereIn('status', ['pending', 'arrived'])
+                ->whereIn('sales_delivery_run_id', DB::table('sales_delivery_runs')->select('id')->where('status', 'in_progress'))
+                ->update([
+                    'status' => 'delivered', 'delivery_outcome' => 'delivered',
+                    'departed_at' => $deliveredAt, 'resolved_at' => $deliveredAt,
+                    'resolved_by' => $request->user()->id, 'updated_at' => now(),
+                ]);
 
             if ($request->hasFile('signature_image')) {
                 $file = $request->file('signature_image');
