@@ -673,6 +673,7 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.orders.approve',$order->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))
             ->post(route('sales.orders.fulfill',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $order->refresh();
         $line = $order->lines()->firstOrFail();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))
             ->post(route('sales.dispatches.store',$order->id), [
