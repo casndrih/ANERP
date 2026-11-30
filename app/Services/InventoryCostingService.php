@@ -8,7 +8,7 @@ use Illuminate\Validation\ValidationException;
 
 class InventoryCostingService
 {
-    public function apply(StockMovement $movement): void
+    public function apply(StockMovement $movement, ?array $fifoRestorations = null): void
     {
         $method = DB::table('inventory_valuation_settings')
             ->where('company_id', $movement->company_id)
@@ -28,6 +28,32 @@ class InventoryCostingService
                 $movement->cost_value = $outbound->cost_value ?? ((float) $movement->quantity * (float) $outbound->unit_cost);
                 $movement->unit_cost = round((float) $movement->cost_value / (float) $movement->quantity, 2);
                 $movement->save();
+
+                if ($method === 'fifo') {
+                    $this->ensureFifoMovementProvenance(
+                        (int) $outbound->company_id,
+                        (int) $outbound->warehouse_id,
+                        (int) $outbound->product_id
+                    );
+                    $fifoRestorations = DB::table('inventory_cost_layer_movements')
+                        ->where('stock_movement_id', $outbound->id)
+                        ->where('direction', 'out')
+                        ->orderBy('allocation_sequence')
+                        ->get()
+                        ->map(fn ($row) => [
+                            'source_stock_movement_id' => (int) $outbound->id,
+                            'source_inventory_cost_layer_id' => (int) $row->inventory_cost_layer_id,
+                            'quantity' => (float) $row->quantity,
+                            'unit_cost' => (float) $row->unit_cost,
+                            'cost_value' => (float) $row->cost_value,
+                        ])->all();
+                    $transferQuantity = array_sum(array_column($fifoRestorations, 'quantity'));
+                    if (abs($transferQuantity - (float) $movement->quantity) > 0.0005 || empty($fifoRestorations)) {
+                        throw ValidationException::withMessages([
+                            'inventory' => 'The transfer-out FIFO layer provenance is incomplete; reconcile the source warehouse before receiving this transfer.',
+                        ]);
+                    }
+                }
             }
         }
 
@@ -71,18 +97,34 @@ class InventoryCostingService
             $newQty = round($currentQty + $quantity, 3);
             $newValue = round($currentValue + $costValue, 2);
             if ($method === 'fifo') {
-                DB::table('inventory_cost_layers')->insert([
-                    'company_id' => $movement->company_id,
-                    'warehouse_id' => $movement->warehouse_id,
-                    'product_id' => $movement->product_id,
-                    'source_movement_id' => $movement->id,
-                    'quantity_received' => $quantity,
-                    'quantity_remaining' => $quantity,
-                    'unit_cost' => $layerUnitCost,
-                    'received_at' => $movement->occurred_at,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                if (in_array($movement->movement_type, ['customer_return', 'transfer_in'], true) && $fifoRestorations !== null) {
+                    $this->restoreFifoLayers($movement, $fifoRestorations, $quantity, $costValue);
+                } else {
+                    $layerId = DB::table('inventory_cost_layers')->insertGetId([
+                        'company_id' => $movement->company_id,
+                        'warehouse_id' => $movement->warehouse_id,
+                        'product_id' => $movement->product_id,
+                        'source_movement_id' => $movement->id,
+                        'quantity_received' => $quantity,
+                        'quantity_remaining' => $quantity,
+                        'unit_cost' => $layerUnitCost,
+                        'received_at' => $movement->occurred_at,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    DB::table('inventory_cost_layer_movements')->insert([
+                        'company_id' => $movement->company_id,
+                        'stock_movement_id' => $movement->id,
+                        'inventory_cost_layer_id' => $layerId,
+                        'direction' => 'in',
+                        'allocation_sequence' => 1,
+                        'quantity' => $quantity,
+                        'unit_cost' => $layerUnitCost,
+                        'cost_value' => $costValue,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
             }
         } elseif ($this->isOutbound($movement->movement_type)) {
             if ($quantity > $currentQty + 0.0005) {
@@ -203,17 +245,37 @@ class InventoryCostingService
 
         $remaining = $quantity;
         $cost = 0.0;
+        $sequence = 0;
         foreach ($layers as $layer) {
             if ($remaining <= 0.0005) {
                 break;
             }
             $take = min($remaining, (float) $layer->quantity_remaining);
-            $cost += $take * (float) $layer->unit_cost;
+            $layerCost = round($take * (float) $layer->unit_cost, 4);
+            $cost += $layerCost;
             $remaining -= $take;
+            $sequence++;
+
             DB::table('inventory_cost_layers')->where('id', $layer->id)->update([
                 'quantity_remaining' => round((float) $layer->quantity_remaining - $take, 3),
                 'updated_at' => now(),
             ]);
+            DB::table('inventory_cost_layer_movements')->updateOrInsert(
+                [
+                    'stock_movement_id' => $movement->id,
+                    'inventory_cost_layer_id' => $layer->id,
+                    'direction' => 'out',
+                ],
+                [
+                    'company_id' => $movement->company_id,
+                    'allocation_sequence' => $sequence,
+                    'quantity' => round($take, 3),
+                    'unit_cost' => $layer->unit_cost,
+                    'cost_value' => $layerCost,
+                    'updated_at' => now(),
+                    'created_at' => now(),
+                ]
+            );
         }
 
         if ($remaining > 0.0005) {
@@ -223,6 +285,176 @@ class InventoryCostingService
         }
 
         return round($cost, 2);
+    }
+
+    /**
+     * Reconstruct FIFO source-layer allocations for older movements that predate
+     * the provenance ledger. Existing layer quantities received are replayed in
+     * movement order; current layer balances are not mutated by this routine.
+     */
+    public function ensureFifoMovementProvenance(int $companyId, int $warehouseId, int $productId): void
+    {
+        $method = DB::table('inventory_valuation_settings')->where('company_id', $companyId)->value('valuation_method') ?? 'weighted_average';
+        if ($method !== 'fifo') {
+            return;
+        }
+
+        $movements = StockMovement::where('company_id', $companyId)
+            ->where('warehouse_id', $warehouseId)
+            ->where('product_id', $productId)
+            ->orderBy('occurred_at')->orderBy('id')->lockForUpdate()->get();
+        $outbound = $movements->filter(fn ($movement) => $this->isOutbound($movement->movement_type))->values();
+        if ($outbound->isEmpty()) {
+            return;
+        }
+
+        $existingTotals = DB::table('inventory_cost_layer_movements')
+            ->whereIn('stock_movement_id', $outbound->pluck('id'))
+            ->where('direction', 'out')
+            ->select('stock_movement_id')->selectRaw('SUM(quantity) AS allocated_quantity')
+            ->groupBy('stock_movement_id')->pluck('allocated_quantity', 'stock_movement_id');
+        $complete = $outbound->every(fn ($movement) =>
+            abs((float) ($existingTotals[$movement->id] ?? 0) - (float) $movement->quantity) <= 0.0005
+        );
+        if ($complete) {
+            return;
+        }
+
+        $layers = DB::table('inventory_cost_layers')->where('company_id', $companyId)
+            ->where('warehouse_id', $warehouseId)->where('product_id', $productId)
+            ->orderBy('received_at')->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $layersBySourceMovement = $layers->filter(fn ($layer) => $layer->source_movement_id !== null)
+            ->groupBy('source_movement_id');
+        $inboundEvents = DB::table('inventory_cost_layer_movements')
+            ->where('direction', 'in')
+            ->whereIn('stock_movement_id', $movements->pluck('id'))
+            ->orderBy('allocation_sequence')->get()->groupBy('stock_movement_id');
+
+        $available = [];
+        $reconstructed = [];
+        foreach ($movements as $movement) {
+            if ($this->isInbound($movement->movement_type)) {
+                $layerRows = collect($layersBySourceMovement->get($movement->id, collect()));
+                foreach ($inboundEvents->get($movement->id, collect()) as $event) {
+                    $layer = $layers->get($event->inventory_cost_layer_id);
+                    if ($layer && !$layerRows->contains('id', $layer->id)) {
+                        $layerRows->push($layer);
+                    }
+                }
+                $layerRows = $layerRows->sortBy([['received_at', 'asc'], ['id', 'asc']])->values();
+                foreach ($layerRows as $layer) {
+                    $available[] = [
+                        'layer' => $layer,
+                        'remaining' => (float) $layer->quantity_received,
+                    ];
+                }
+                usort($available, fn ($a, $b) =>
+                    strcmp((string) $a['layer']->received_at, (string) $b['layer']->received_at)
+                    ?: ((int) $a['layer']->id <=> (int) $b['layer']->id)
+                );
+                continue;
+            }
+
+            if (!$this->isOutbound($movement->movement_type)) {
+                continue;
+            }
+
+            $remaining = (float) $movement->quantity;
+            $sequence = 0;
+            foreach ($available as &$entry) {
+                if ($remaining <= 0.0005) {
+                    break;
+                }
+                if ($entry['remaining'] <= 0.0005) {
+                    continue;
+                }
+                if (strtotime((string) $entry['layer']->received_at) > strtotime((string) $movement->occurred_at)
+                    || (strtotime((string) $entry['layer']->received_at) === strtotime((string) $movement->occurred_at)
+                        && $entry['layer']->source_movement_id !== null
+                        && (int) $entry['layer']->source_movement_id > (int) $movement->id)) {
+                    continue;
+                }
+
+                $take = min($remaining, $entry['remaining']);
+                $layerCost = round($take * (float) $entry['layer']->unit_cost, 4);
+                $sequence++;
+                $reconstructed[] = [
+                    'company_id' => $companyId, 'stock_movement_id' => $movement->id,
+                    'inventory_cost_layer_id' => $entry['layer']->id, 'direction' => 'out',
+                    'allocation_sequence' => $sequence, 'quantity' => round($take, 3),
+                    'unit_cost' => $entry['layer']->unit_cost, 'cost_value' => $layerCost,
+                    'created_at' => now(), 'updated_at' => now(),
+                ];
+                $entry['remaining'] = round($entry['remaining'] - $take, 3);
+                $remaining = round($remaining - $take, 3);
+            }
+            unset($entry);
+
+            if ($remaining > 0.0005) {
+                throw ValidationException::withMessages([
+                    'inventory' => 'Exact FIFO layer history cannot be reconstructed for stock movement #'.$movement->id.'. Complete a controlled inventory valuation reconciliation before returning or transferring this stock.',
+                ]);
+            }
+        }
+
+        DB::table('inventory_cost_layer_movements')
+            ->whereIn('stock_movement_id', $outbound->pluck('id'))->where('direction', 'out')->delete();
+        foreach (array_chunk($reconstructed, 500) as $chunk) {
+            DB::table('inventory_cost_layer_movements')->insert($chunk);
+        }
+    }
+
+    private function restoreFifoLayers(StockMovement $movement, array $restorations, float $expectedQuantity, float $expectedCost): void
+    {
+        if (empty($restorations)) {
+            throw ValidationException::withMessages(['inventory' => 'Exact source FIFO layers are required to receive this returned or transferred stock.']);
+        }
+
+        $totalQuantity = 0.0;
+        $totalCost = 0.0;
+        $sequence = 0;
+        foreach ($restorations as $restoration) {
+            $sourceMovementId = (int) ($restoration['source_stock_movement_id'] ?? 0);
+            $sourceLayerId = (int) ($restoration['source_inventory_cost_layer_id'] ?? 0);
+            $quantity = round((float) ($restoration['quantity'] ?? 0), 3);
+            $unitCost = round((float) ($restoration['unit_cost'] ?? 0), 4);
+            $costValue = round((float) ($restoration['cost_value'] ?? ($quantity * $unitCost)), 4);
+            abort_unless($sourceMovementId > 0 && $sourceLayerId > 0 && $quantity > 0 && $unitCost >= 0,
+                422, 'A FIFO restoration allocation is invalid.');
+
+            $sourceMovement = StockMovement::where('company_id', $movement->company_id)
+                ->where('product_id', $movement->product_id)->findOrFail($sourceMovementId);
+            $sourceLayer = DB::table('inventory_cost_layers')->where('company_id', $movement->company_id)
+                ->where('product_id', $movement->product_id)->findOrFail($sourceLayerId);
+            abort_unless(abs((float) $sourceLayer->unit_cost - $unitCost) < 0.0001, 409,
+                'The source FIFO layer cost changed after the return was reserved.');
+
+            $layerId = DB::table('inventory_cost_layers')->insertGetId([
+                'company_id' => $movement->company_id, 'warehouse_id' => $movement->warehouse_id,
+                'product_id' => $movement->product_id, 'source_movement_id' => null,
+                'quantity_received' => $quantity, 'quantity_remaining' => $quantity,
+                'unit_cost' => $unitCost, 'received_at' => $movement->occurred_at,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $sequence++;
+            DB::table('inventory_cost_layer_movements')->insert([
+                'company_id' => $movement->company_id, 'stock_movement_id' => $movement->id,
+                'inventory_cost_layer_id' => $layerId, 'direction' => 'in',
+                'allocation_sequence' => $sequence, 'quantity' => $quantity,
+                'unit_cost' => $unitCost, 'cost_value' => $costValue,
+                'source_stock_movement_id' => $sourceMovementId,
+                'source_inventory_cost_layer_id' => $sourceLayerId,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $totalQuantity += $quantity;
+            $totalCost += $costValue;
+        }
+
+        if (abs($totalQuantity - $expectedQuantity) > 0.0005 || abs(round($totalCost, 2) - round($expectedCost, 2)) > 0.009) {
+            throw ValidationException::withMessages([
+                'inventory' => 'The restored FIFO layer quantity or value does not match the stock movement.',
+            ]);
+        }
     }
 
     private function isInbound(string $type): bool
