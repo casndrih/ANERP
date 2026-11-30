@@ -399,6 +399,64 @@ final class SalesOrderWorkflowTest extends TestCase
         ])->assertSessionHasErrors('barcode_aliases');
     }
 
+    public function test_delivery_run_records_failed_stops_and_retries_them_with_existing_pod_workflow(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 3, 3, $creator->id, 'delivery_run_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+
+        $this->actingAs($creator)->withSession($session($creator))->post(route('sales.orders.store'), [
+            'warehouse_id' => $warehouse->id, 'customer_id' => $customer->id,
+            'order_number' => 'SO-DELIVERY-RUN-001', 'order_date' => now()->toDateString(),
+            'gst_treatment' => 'out_of_scope', 'lines' => [['product_id' => $product->id, 'quantity' => 1, 'unit_price' => 10]],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $order = SalesOrder::where('order_number', 'SO-DELIVERY-RUN-001')->firstOrFail();
+        $this->actingAs($approver)->withSession($session($approver))->post(route('sales.orders.approve', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.orders.fulfill', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.store', $order->id), [
+            'dispatch_number' => 'DN-DELIVERY-RUN-001', 'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 1]],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $dispatch = \\App\\Models\\SalesDispatch::where('dispatch_number', 'DN-DELIVERY-RUN-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.scan', $dispatch->id), [
+            'scan_code' => $product->sku, 'quantity' => 1,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.store'), [
+            'run_number' => 'RUN-DELIVERY-001', 'driver_name' => 'Test Driver', 'vehicle_reference' => 'LAE-001',
+            'scheduled_at' => now()->addHour()->toDateTimeString(), 'dispatch_ids' => [$dispatch->id],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $run = \\App\\Models\\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-001')->firstOrFail();
+        $stop = $run->stops()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.start', $run->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.stops.arrive', [$run->id, $stop->id]))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_delivery_run_stops', ['id' => $stop->id, 'status' => 'arrived']);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.stops.fail', [$run->id, $stop->id]), [
+            'failure_reason' => 'Customer premises closed',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_delivery_run_stops', ['id' => $stop->id, 'status' => 'failed', 'failure_reason' => 'Customer premises closed']);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.complete', $run->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.store'), [
+            'run_number' => 'RUN-DELIVERY-002', 'driver_name' => 'Test Driver', 'vehicle_reference' => 'LAE-001',
+            'scheduled_at' => now()->addHours(2)->toDateTimeString(), 'dispatch_ids' => [$dispatch->id],
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $retry = \\App\\Models\\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-002')->firstOrFail();
+        $retryStop = $retry->stops()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.start', $retry->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.stops.arrive', [$retry->id, $retryStop->id]))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.pod', $dispatch->id), [
+            'received_by' => 'Customer Receiver', 'pod_reference' => 'POD-DELIVERY-002',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_delivery_run_stops', [
+            'id' => $retryStop->id, 'status' => 'delivered', 'delivery_outcome' => 'delivered',
+            'pod_reference' => null,
+        ]);
+        $this->assertDatabaseHas('sales_dispatches', ['id' => $dispatch->id, 'status' => 'delivered', 'pod_reference' => 'POD-DELIVERY-002']);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.complete', $retry->id))->assertRedirect()->assertSessionHasNoErrors();
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'Sales Workflow Co', 'is_active' => true, 'gst_registered' => true, 'gst_registration_number' => 'GST-CO-100']);
