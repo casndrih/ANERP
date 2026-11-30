@@ -417,7 +417,7 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.store', $order->id), [
             'dispatch_number' => 'DN-DELIVERY-RUN-001', 'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 1]],
         ])->assertRedirect()->assertSessionHasNoErrors();
-        $dispatch = \\App\\Models\\SalesDispatch::where('dispatch_number', 'DN-DELIVERY-RUN-001')->firstOrFail();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number', 'DN-DELIVERY-RUN-001')->firstOrFail();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.dispatches.scan', $dispatch->id), [
             'scan_code' => $product->sku, 'quantity' => 1,
         ])->assertRedirect()->assertSessionHasNoErrors();
@@ -427,7 +427,7 @@ final class SalesOrderWorkflowTest extends TestCase
             'run_number' => 'RUN-DELIVERY-001', 'driver_name' => 'Test Driver', 'vehicle_reference' => 'LAE-001',
             'scheduled_at' => now()->addHour()->toDateTimeString(), 'dispatch_ids' => [$dispatch->id],
         ])->assertRedirect()->assertSessionHasNoErrors();
-        $run = \\App\\Models\\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-001')->firstOrFail();
+        $run = \App\Models\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-001')->firstOrFail();
         $stop = $run->stops()->firstOrFail();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.start', $run->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.stops.arrive', [$run->id, $stop->id]))->assertRedirect()->assertSessionHasNoErrors();
@@ -442,7 +442,7 @@ final class SalesOrderWorkflowTest extends TestCase
             'run_number' => 'RUN-DELIVERY-002', 'driver_name' => 'Test Driver', 'vehicle_reference' => 'LAE-001',
             'scheduled_at' => now()->addHours(2)->toDateTimeString(), 'dispatch_ids' => [$dispatch->id],
         ])->assertRedirect()->assertSessionHasNoErrors();
-        $retry = \\App\\Models\\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-002')->firstOrFail();
+        $retry = \App\Models\SalesDeliveryRun::where('run_number', 'RUN-DELIVERY-002')->firstOrFail();
         $retryStop = $retry->stops()->firstOrFail();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.start', $retry->id))->assertRedirect()->assertSessionHasNoErrors();
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.stops.arrive', [$retry->id, $retryStop->id]))->assertRedirect()->assertSessionHasNoErrors();
