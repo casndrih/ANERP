@@ -190,4 +190,45 @@ final class WarehouseBinWorkflowTest extends TestCase
         $this->assertSame(8.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
     }
 
+
+    public function test_pick_bin_replenishment_moves_only_available_reserve_stock(): void
+    {
+        $company = Company::create(['name' => 'Replenishment Co', 'is_active' => true]);
+        $branch = Branch::create(['company_id' => $company->id, 'code' => 'LAE', 'name' => 'Lae', 'is_active' => true]);
+        $warehouse = Warehouse::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'code' => 'WH-REP', 'name' => 'Replenishment Warehouse', 'is_active' => true]);
+        $product = Product::create(['company_id' => $company->id, 'sku' => 'REP-SKU', 'name' => 'Replenishment Product', 'unit' => 'each', 'standard_cost' => 3, 'selling_price' => 6, 'track_stock' => true, 'is_active' => true]);
+        $user = User::create(['name' => 'Replenishment Manager', 'email' => uniqid().'@example.test', 'password' => 'password']);
+        $user->forceFill(['mfa_enabled_at' => now(), 'mfa_secret' => 'encrypted-test-secret'])->save();
+        $user->companies()->attach($company->id, ['role_code' => 'owner', 'is_active' => true]);
+        $session = ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 20, 3, $user->id, 'bin_replenishment_opening');
+        foreach ([['PICK-REP','PICK-REP-BAR','pick'],['RES-REP','RES-REP-BAR','reserve']] as [$code,$barcode,$type]) {
+            $this->actingAs($user)->withSession($session)->post(route('inventory.bins.store'), [
+                'warehouse_id'=>$warehouse->id,'code'=>$code,'barcode'=>$barcode,'bin_type'=>$type,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $pick = DB::table('warehouse_bins')->where('barcode','PICK-REP-BAR')->first();
+        $reserve = DB::table('warehouse_bins')->where('barcode','RES-REP-BAR')->first();
+        $this->actingAs($user)->withSession($session)->post(route('inventory.bins.putaway'), [
+            'warehouse_bin_id'=>$pick->id,'product_id'=>$product->id,'quantity'=>2,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($user)->withSession($session)->post(route('inventory.bins.putaway'), [
+            'warehouse_bin_id'=>$reserve->id,'product_id'=>$product->id,'quantity'=>8,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($user)->withSession($session)->post(route('inventory.bins.replenishment-rules.store'), [
+            'pick_bin_id'=>$pick->id,'reserve_bin_id'=>$reserve->id,'product_id'=>$product->id,
+            'minimum_quantity'=>3,'maximum_quantity'=>7,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $rule = DB::table('bin_replenishment_rules')->first();
+        $this->actingAs($user)->withSession($session)->post(route('inventory.bins.replenishment-rules.run',$rule->id))
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $balance = fn ($id) => (float) DB::table('stock_bin_movements')->where('warehouse_bin_id',$id)->where('product_id',$product->id)
+            ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in') THEN quantity WHEN movement_type IN ('transfer_out','pick') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+        $this->assertSame(7.0, $balance($pick->id));
+        $this->assertSame(3.0, $balance($reserve->id));
+        $this->assertSame(20.0, InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $this->actingAs($user)->withSession($session)->post(route('inventory.bins.replenishment-rules.run',$rule->id))
+            ->assertSessionHasErrors('rule');
+    }
+
 }

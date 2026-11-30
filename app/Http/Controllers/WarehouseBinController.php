@@ -48,6 +48,15 @@ class WarehouseBinController extends Controller
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
         $balances = $this->filteredBinBalances($request, $companyId, $branchId);
+        $replenishmentRules = DB::table('bin_replenishment_rules as r')
+            ->join('warehouses as w', 'w.id', '=', 'r.warehouse_id')
+            ->join('products as p', 'p.id', '=', 'r.product_id')
+            ->join('warehouse_bins as pb', 'pb.id', '=', 'r.pick_bin_id')
+            ->join('warehouse_bins as rb', 'rb.id', '=', 'r.reserve_bin_id')
+            ->where('r.company_id', $companyId)->where('r.is_active', true)
+            ->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))
+            ->select('r.*', 'w.code as warehouse_code', 'p.sku', 'p.name as product_name', 'pb.code as pick_bin_code', 'rb.code as reserve_bin_code')
+            ->orderBy('w.code')->orderBy('pb.code')->get();
 
         return response()->streamDownload(function () use ($balances) {
             $output = fopen('php://output', 'w');
@@ -79,7 +88,7 @@ class WarehouseBinController extends Controller
             ->select('qc.*', 'p.sku', 'p.name as product_name', 'qb.code as quarantine_bin_code', 'w.code as warehouse_code')
             ->orderBy('qc.created_at')->get();
          $cycleCounts = DB::table('stock_bin_cycle_counts as cc')->join('warehouse_bins as b', 'b.id', '=', 'cc.warehouse_bin_id')->join('warehouses as w', 'w.id', '=', 'cc.warehouse_id')->join('products as p', 'p.id', '=', 'cc.product_id')->where('cc.company_id', $companyId)->where('cc.status', 'pending')->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))->select('cc.*', 'b.code as bin_code', 'w.code as warehouse_code', 'p.sku', 'p.name as product_name')->orderBy('cc.counted_at')->get();
-        return view('inventory.bins.index', compact('warehouses', 'bins', 'products', 'balances', 'balanceProducts', 'quarantineCases', 'cycleCounts'));
+        return view('inventory.bins.index', compact('warehouses', 'bins', 'products', 'balances', 'balanceProducts', 'quarantineCases', 'cycleCounts', 'replenishmentRules'));
     }
 
     public function store(Request $request)
@@ -358,6 +367,87 @@ class WarehouseBinController extends Controller
             DB::table('stock_bin_cycle_counts')->where('id', $count)->update(['status' => 'approved', 'approved_by' => $request->user()->id, 'approval_notes' => $data['approval_notes'], 'approved_at' => now(), 'updated_at' => now()]);
         });
         return back()->with('status', 'Cycle count approved. Variance and inventory valuation posting recorded.');
+    }
+
+
+    public function saveReplenishmentRule(Request $request)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.manage');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'pick_bin_id' => ['required', 'integer', Rule::exists('warehouse_bins', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->where('bin_type', 'pick'))],
+            'reserve_bin_id' => ['required', 'integer', 'different:pick_bin_id', Rule::exists('warehouse_bins', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->where('bin_type', 'reserve'))],
+            'product_id' => ['required', 'integer', Rule::exists('products', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('is_active', true)->where('track_stock', true))],
+            'minimum_quantity' => ['required', 'numeric', 'min:0', 'max:100000000'],
+            'maximum_quantity' => ['required', 'numeric', 'gt:minimum_quantity', 'max:100000000'],
+        ]);
+        $bins = WarehouseBin::where('company_id', $companyId)->where('is_active', true)
+            ->whereIn('id', [$data['pick_bin_id'], $data['reserve_bin_id']])
+            ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
+            ->lockForUpdate()->get()->keyBy('id');
+        abort_unless($bins->count() === 2, 422, 'Both replenishment bins must be in the active company and branch.');
+        $pick = $bins->get((int) $data['pick_bin_id']);
+        $reserve = $bins->get((int) $data['reserve_bin_id']);
+        if ((int) $pick->warehouse_id !== (int) $reserve->warehouse_id) {
+            throw ValidationException::withMessages(['reserve_bin_id' => 'Pick and reserve bins must belong to the same warehouse.']);
+        }
+        DB::table('bin_replenishment_rules')->updateOrInsert(
+            ['company_id' => $companyId, 'pick_bin_id' => $pick->id, 'product_id' => $data['product_id']],
+            ['warehouse_id' => $pick->warehouse_id, 'reserve_bin_id' => $reserve->id,
+             'minimum_quantity' => round((float) $data['minimum_quantity'], 3),
+             'maximum_quantity' => round((float) $data['maximum_quantity'], 3),
+             'is_active' => true, 'created_by' => $request->user()->id,
+             'created_at' => now(), 'updated_at' => now()]
+        );
+        return back()->with('status', 'Pick-bin replenishment rule saved.');
+    }
+
+    public function replenishBin(Request $request, int $rule)
+    {
+        CompanyAuthorizer::requirePermission($request, 'inventory.manage');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        DB::transaction(function () use ($request, $rule, $companyId, $branchId) {
+            $record = DB::table('bin_replenishment_rules')->where('company_id', $companyId)
+                ->where('is_active', true)->where('id', $rule)->lockForUpdate()->first();
+            abort_unless($record, 404);
+            $bins = WarehouseBin::where('company_id', $companyId)->where('is_active', true)
+                ->whereIn('id', [$record->pick_bin_id, $record->reserve_bin_id])
+                ->whereHas('warehouse', fn ($q) => $q->when($branchId, fn ($w) => $w->where('branch_id', $branchId)))
+                ->lockForUpdate()->get()->keyBy('id');
+            abort_unless($bins->count() === 2, 404);
+            $pick = $bins->get((int) $record->pick_bin_id);
+            $reserve = $bins->get((int) $record->reserve_bin_id);
+            abort_unless((int) $pick->warehouse_id === (int) $record->warehouse_id && (int) $reserve->warehouse_id === (int) $record->warehouse_id, 409);
+            $product = Product::where('company_id', $companyId)->where('track_stock', true)->lockForUpdate()->findOrFail($record->product_id);
+            $balance = fn ($binId) => (float) DB::table('stock_bin_movements')
+                ->where('company_id', $companyId)->where('warehouse_id', $record->warehouse_id)
+                ->where('warehouse_bin_id', $binId)->where('product_id', $product->id)
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->value('balance');
+            $pickOnHand = $balance($pick->id);
+            $reserveOnHand = $balance($reserve->id);
+            if ($pickOnHand > (float) $record->minimum_quantity + 0.0005) {
+                throw ValidationException::withMessages(['rule' => 'Pick-bin stock is above its minimum; replenishment is not currently required.']);
+            }
+            $quantity = round(min(max(0, (float) $record->maximum_quantity - $pickOnHand), max(0, $reserveOnHand)), 3);
+            if ($quantity <= 0) {
+                throw ValidationException::withMessages(['rule' => 'No reserve stock is available to replenish this pick bin.']);
+            }
+            $now = now();
+            foreach ([[$reserve, 'transfer_out'], [$pick, 'transfer_in']] as [$bin, $type]) {
+                DB::table('stock_bin_movements')->insert([
+                    'company_id' => $companyId, 'warehouse_id' => $record->warehouse_id,
+                    'warehouse_bin_id' => $bin->id, 'product_id' => $product->id,
+                    'movement_type' => $type, 'quantity' => $quantity,
+                    'reference_type' => 'bin_replenishment', 'reference_id' => $record->id,
+                    'created_by' => $request->user()->id, 'occurred_at' => $now,
+                    'created_at' => $now, 'updated_at' => $now,
+                ]);
+            }
+        });
+        return back()->with('status', 'Pick bin replenished from reserve stock. Warehouse on-hand and inventory valuation were unchanged.');
     }
 
 }

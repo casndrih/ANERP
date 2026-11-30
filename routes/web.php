@@ -81,6 +81,8 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::get('/inventory/bins/balances.csv', [WarehouseBinController::class, 'exportBalances'])->name('inventory.bins.balances.export');
     Route::post('/inventory/bins', [WarehouseBinController::class, 'store'])->name('inventory.bins.store');
     Route::post('/inventory/bins/putaway', [WarehouseBinController::class, 'putaway'])->name('inventory.bins.putaway');
+    Route::post('/inventory/bins/replenishment-rules', [WarehouseBinController::class, 'saveReplenishmentRule'])->name('inventory.bins.replenishment-rules.store');
+    Route::post('/inventory/bins/replenishment-rules/{rule}/run', [WarehouseBinController::class, 'replenishBin'])->name('inventory.bins.replenishment-rules.run');
     Route::post('/inventory/bins/transfer', [WarehouseBinController::class, 'transfer'])->name('inventory.bins.transfer');
     Route::post('/inventory/bins/quarantine', [WarehouseBinController::class, 'quarantine'])->name('inventory.bins.quarantine');
     Route::post('/inventory/bins/quarantine/{case}/release', [WarehouseBinController::class, 'releaseQuarantine'])->name('inventory.bins.quarantine.release');
