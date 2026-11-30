@@ -71,6 +71,94 @@ class SalesDispatchController extends Controller
         return back()->with('status', 'Dispatch manifest prepared. Confirm dispatch when the goods leave the warehouse.');
     }
 
+
+    public function exportPickList(Request $request, int $dispatch)
+    {
+        CompanyAuthorizer::requirePermission($request, 'sales.fulfill');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+
+        $manifest = SalesDispatch::where('company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->with(['order.customer', 'order.warehouse', 'lines.orderLine.product'])
+            ->findOrFail($dispatch);
+        abort_unless($manifest->status === 'prepared', 409, 'Pick lists are only available for prepared dispatch manifests.');
+
+        $lineIds = $manifest->lines->pluck('sales_order_line_id')->all();
+        $allocations = DB::table('sales_order_bin_allocations as a')
+            ->join('warehouse_bins as b', 'b.id', '=', 'a.warehouse_bin_id')
+            ->where('a.company_id', $companyId)->where('a.sales_order_id', $manifest->sales_order_id)
+            ->whereIn('a.sales_order_line_id', $lineIds)->where('a.status', 'reserved')
+            ->select('a.*', 'b.code as bin_code', 'b.barcode as bin_barcode', 'b.bin_type')
+            ->orderByRaw("CASE WHEN b.bin_type = 'pick' THEN 0 ELSE 1 END")
+            ->orderBy('b.code')->get()->groupBy('sales_order_line_id');
+
+        $pickedByBin = DB::table('sales_dispatch_pick_scans as scans')
+            ->join('sales_dispatch_lines as dispatch_lines', 'dispatch_lines.id', '=', 'scans.sales_dispatch_line_id')
+            ->where('scans.sales_dispatch_id', $manifest->id)
+            ->whereNotNull('scans.warehouse_bin_id')
+            ->select('dispatch_lines.sales_order_line_id', 'scans.warehouse_bin_id')
+            ->selectRaw('SUM(scans.quantity) AS picked_quantity')
+            ->groupBy('dispatch_lines.sales_order_line_id', 'scans.warehouse_bin_id')
+            ->get()->keyBy(fn ($row) => $row->sales_order_line_id.'|'.$row->warehouse_bin_id);
+
+        return response()->streamDownload(function () use ($manifest, $allocations, $pickedByBin) {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, [
+                'Dispatch manifest', 'Sales order', 'Customer', 'Warehouse',
+                'Product SKU', 'Product', 'Bin', 'Bin barcode', 'Bin type',
+                'Manifest quantity', 'Picked on this manifest', 'Manifest quantity remaining',
+                'Bin allocation quantity', 'Picked from this bin on this manifest',
+                'Allocation quantity remaining', 'Suggested pick quantity',
+            ]);
+
+            foreach ($manifest->lines as $line) {
+                $orderLine = $line->orderLine;
+                $remainingToPick = max(0, round((float) $line->quantity - (float) $line->picked_quantity, 3));
+                $lineAllocations = $allocations->get($line->sales_order_line_id, collect());
+
+                if ($lineAllocations->isEmpty()) {
+                    fputcsv($output, [
+                        $manifest->dispatch_number, $manifest->order?->order_number,
+                        $manifest->order?->customer?->name, $manifest->order?->warehouse?->code,
+                        $orderLine?->product?->sku, $orderLine?->product?->name,
+                        'UNALLOCATED', '', '', number_format((float) $line->quantity, 3, '.', ''),
+                        number_format((float) $line->picked_quantity, 3, '.', ''),
+                        number_format($remainingToPick, 3, '.', ''),
+                        '0.000', '0.000', '0.000', number_format($remainingToPick, 3, '.', ''),
+                    ]);
+                    continue;
+                }
+
+                foreach ($lineAllocations as $allocation) {
+                    $scan = $pickedByBin->get($line->sales_order_line_id.'|'.$allocation->warehouse_bin_id);
+                    $pickedFromBin = (float) ($scan->picked_quantity ?? 0);
+                    $allocationRemaining = max(0, round((float) $allocation->reserved_quantity - (float) $allocation->picked_quantity, 3));
+                    $suggested = round(min($remainingToPick, $allocationRemaining), 3);
+                    $remainingToPick = max(0, round($remainingToPick - $suggested, 3));
+
+                    fputcsv($output, [
+                        $manifest->dispatch_number, $manifest->order?->order_number,
+                        $manifest->order?->customer?->name, $manifest->order?->warehouse?->code,
+                        $orderLine?->product?->sku, $orderLine?->product?->name,
+                        $allocation->bin_code, $allocation->bin_barcode, $allocation->bin_type,
+                        number_format((float) $line->quantity, 3, '.', ''),
+                        number_format((float) $line->picked_quantity, 3, '.', ''),
+                        number_format(max(0, (float) $line->quantity - (float) $line->picked_quantity), 3, '.', ''),
+                        number_format((float) $allocation->reserved_quantity, 3, '.', ''),
+                        number_format($pickedFromBin, 3, '.', ''),
+                        number_format($allocationRemaining, 3, '.', ''),
+                        number_format($suggested, 3, '.', ''),
+                    ]);
+                }
+            }
+
+            fclose($output);
+        }, 'pick-list-' . preg_replace('/[^A-Za-z0-9._-]+/', '-', $manifest->dispatch_number) . '.csv', [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
     public function scan(Request $request, int $dispatch)
     {
         CompanyAuthorizer::requirePermission($request, 'sales.fulfill');

@@ -400,6 +400,14 @@ final class SalesOrderWorkflowTest extends TestCase
             ])->assertRedirect()->assertSessionHasNoErrors();
         $dispatch = \App\Models\SalesDispatch::where('dispatch_number','DN-ALLOC-1')->firstOrFail();
 
+        $pickListResponse = $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->get(route('sales.dispatches.pick-list.export',$dispatch->id))->assertOk();
+        $pickList = $pickListResponse->streamedContent();
+        $this->assertStringContainsString('BIN-PICK-ALLOC', $pickList);
+        $this->assertStringContainsString('BIN-RES-ALLOC', $pickList);
+        $this->assertStringContainsString('Suggested pick quantity', $pickList);
+        $this->assertStringContainsString('1.000', $pickList);
+
         $this->actingAs($fulfiller)->withSession($session($fulfiller))
             ->post(route('sales.dispatches.scan',$dispatch->id), [
                 'scan_code'=>$product->sku,'bin_barcode'=>$freeReserve->barcode,'quantity'=>1,

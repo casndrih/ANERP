@@ -53,6 +53,9 @@
 @foreach($order->dispatches as $manifest)
 <div class="rounded-xl bg-slate-50 p-3 text-xs">
 <div class="flex flex-wrap justify-between gap-2"><strong>{{ $manifest->dispatch_number }}</strong><span class="font-semibold capitalize">{{ $manifest->status }}</span></div>
+@if($manifest->status==='prepared')
+<a href="{{ route('sales.dispatches.pick-list.export',$manifest->id) }}" class="mt-2 inline-flex rounded-full bg-white px-3 py-1.5 text-xs text-blue-700 shadow-sm">Download pick list CSV</a>
+@endif
 <div class="text-slate-500">{{ $manifest->carrier_name }} {{ $manifest->vehicle_reference ? '· '.$manifest->vehicle_reference : '' }}</div>
 @foreach($manifest->lines as $manifestLine)<div>{{ $manifestLine->orderLine?->product?->name }} · {{ number_format((float)$manifestLine->quantity,3) }}</div>@endforeach
 @if($manifest->status==='prepared')

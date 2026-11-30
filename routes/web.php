@@ -215,6 +215,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/orders/{order}/fulfill', [SalesOrderController::class, 'fulfill'])->name('sales.orders.fulfill');
     Route::post('/sales/orders/{order}/cancel', [SalesOrderController::class, 'cancel'])->name('sales.orders.cancel');
     Route::post('/sales/orders/{order}/dispatches', [SalesDispatchController::class, 'store'])->name('sales.dispatches.store');
+    Route::get('/sales/dispatches/{dispatch}/pick-list.csv', [SalesDispatchController::class, 'exportPickList'])->name('sales.dispatches.pick-list.export');
     Route::post('/sales/dispatches/{dispatch}/scans', [SalesDispatchController::class, 'scan'])->name('sales.dispatches.scan');
     Route::post('/sales/dispatches/{dispatch}/dispatch', [SalesDispatchController::class, 'dispatch'])->name('sales.dispatches.dispatch');
     Route::post('/sales/dispatches/{dispatch}/cancel', [SalesDispatchController::class, 'cancel'])->name('sales.dispatches.cancel');
