@@ -59,15 +59,6 @@ class WarehouseBinController extends Controller
         $companyId = CompanyAuthorizer::activeCompanyId($request);
         $branchId = CompanyAuthorizer::activeBranchId($request);
         $balances = $this->filteredBinBalances($request, $companyId, $branchId);
-        $replenishmentRules = DB::table('bin_replenishment_rules as r')
-            ->join('warehouses as w', 'w.id', '=', 'r.warehouse_id')
-            ->join('products as p', 'p.id', '=', 'r.product_id')
-            ->join('warehouse_bins as pb', 'pb.id', '=', 'r.pick_bin_id')
-            ->join('warehouse_bins as rb', 'rb.id', '=', 'r.reserve_bin_id')
-            ->where('r.company_id', $companyId)->where('r.is_active', true)
-            ->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))
-            ->select('r.*', 'w.code as warehouse_code', 'p.sku', 'p.name as product_name', 'pb.code as pick_bin_code', 'rb.code as reserve_bin_code')
-            ->orderBy('w.code')->orderBy('pb.code')->get();
 
         return response()->streamDownload(function () use ($balances) {
             $output = fopen('php://output', 'w');
@@ -92,6 +83,15 @@ class WarehouseBinController extends Controller
         $products = Product::where('company_id', $companyId)->where('is_active', true)->where('track_stock', true)->orderBy('name')->get();
         $balances = $this->filteredBinBalances($request, $companyId, $branchId);
         $balanceProducts = Product::whereIn('id', $balances->pluck('product_id')->unique())->get()->keyBy('id');
+        $replenishmentRules = DB::table('bin_replenishment_rules as r')
+            ->join('warehouses as w', 'w.id', '=', 'r.warehouse_id')
+            ->join('products as p', 'p.id', '=', 'r.product_id')
+            ->join('warehouse_bins as pb', 'pb.id', '=', 'r.pick_bin_id')
+            ->join('warehouse_bins as rb', 'rb.id', '=', 'r.reserve_bin_id')
+            ->where('r.company_id', $companyId)->where('r.is_active', true)
+            ->when($branchId, fn ($q) => $q->where('w.branch_id', $branchId))
+            ->select('r.*', 'w.code as warehouse_code', 'p.sku', 'p.name as product_name', 'pb.code as pick_bin_code', 'rb.code as reserve_bin_code')
+            ->orderBy('w.code')->orderBy('pb.code')->get();
         $quarantineCases = DB::table('stock_quarantine_cases as qc')->join('products as p', 'p.id', '=', 'qc.product_id')
             ->join('warehouse_bins as qb', 'qb.id', '=', 'qc.quarantine_bin_id')->join('warehouses as w', 'w.id', '=', 'qc.warehouse_id')
             ->where('qc.company_id', $companyId)->where('qc.status', 'open')
@@ -143,7 +143,7 @@ class WarehouseBinController extends Controller
             $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $bin->warehouse_id, (int) $product->id);
             $allocated = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $bin->warehouse_id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $available = $warehouseOnHand - $allocated;
             if ((float) $data['quantity'] > $available + 0.0005) {
