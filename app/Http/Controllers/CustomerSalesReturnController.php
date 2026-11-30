@@ -8,12 +8,14 @@ use App\Models\CustomerInvoice;
 use App\Models\CustomerInvoiceLine;
 use App\Models\CustomerSalesReturn;
 use App\Models\CustomerSalesReturnLine;
+use App\Models\SalesOrder;
 use App\Models\JournalEntry;
 use App\Models\JournalLine;
 use App\Models\StockMovement;
 use App\Models\Warehouse;
 use App\Support\CompanyAuthorizer;
 use App\Support\InventoryLedger;
+use App\Services\InventoryCostingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -164,10 +166,150 @@ class CustomerSalesReturnController extends Controller
                 'status' => 'draft',
                 'created_by' => $request->user()->id,
             ]);
-            $salesReturn->lines()->createMany($returnLines);
+            $createdLines = $salesReturn->lines()->createMany($returnLines);
+            $this->reserveFifoReturnLayers($salesReturn, $invoice, $createdLines);
         });
 
         return back()->with('status', 'Sales return saved as a draft. Returned quantities are reserved; an independent finance user must post the return and credit note.');
+    }
+
+    private function reserveFifoReturnLayers(CustomerSalesReturn $salesReturn, CustomerInvoice $invoice, $returnLines): void
+    {
+        $companyId = (int) $salesReturn->company_id;
+        $valuationMethod = DB::table('inventory_valuation_settings')
+            ->where('company_id', $companyId)->value('valuation_method') ?? 'weighted_average';
+        if ($valuationMethod !== 'fifo') {
+            return;
+        }
+
+        $order = SalesOrder::where('company_id', $companyId)->findOrFail($invoice->sales_order_id);
+        $groups = $returnLines->where('condition', 'resellable')->groupBy('product_id');
+        foreach ($groups as $productId => $lines) {
+            app(InventoryCostingService::class)->ensureFifoMovementProvenance(
+                $companyId, (int) $order->warehouse_id, (int) $productId
+            );
+
+            $issues = StockMovement::where('company_id', $companyId)
+                ->where('warehouse_id', $order->warehouse_id)
+                ->where('reference_type', 'sales_order')
+                ->where('reference_id', $invoice->sales_order_id)
+                ->where('product_id', $productId)
+                ->where('movement_type', 'issue')
+                ->orderBy('occurred_at')->orderBy('id')->lockForUpdate()->get();
+            if ($issues->isEmpty()) {
+                throw ValidationException::withMessages(['inventory' => 'No original FIFO issue layers are available for this resellable return.']);
+            }
+
+            $issueIds = $issues->pluck('id');
+            $sourceLayers = DB::table('inventory_cost_layer_movements as allocations')
+                ->join('stock_movements as issues', 'issues.id', '=', 'allocations.stock_movement_id')
+                ->whereIn('allocations.stock_movement_id', $issueIds)
+                ->where('allocations.direction', 'out')
+                ->orderBy('issues.occurred_at')->orderBy('issues.id')
+                ->orderBy('allocations.allocation_sequence')->orderBy('allocations.id')
+                ->lockForUpdate()
+                ->select('allocations.stock_movement_id', 'allocations.inventory_cost_layer_id',
+                    'allocations.quantity', 'allocations.unit_cost', 'allocations.cost_value')
+                ->get();
+
+            foreach ($issues as $issue) {
+                $allocated = (float) $sourceLayers->where('stock_movement_id', $issue->id)->sum('quantity');
+                if (abs($allocated - (float) $issue->quantity) > 0.0005) {
+                    throw ValidationException::withMessages([
+                        'inventory' => 'Exact FIFO layer history is unavailable for original issue #'.$issue->id.'. Complete a controlled valuation reconciliation before accepting this return.',
+                    ]);
+                }
+            }
+
+            $previousQuantity = (float) DB::table('customer_sales_return_lines as lines')
+                ->join('customer_sales_returns as returns', 'returns.id', '=', 'lines.customer_sales_return_id')
+                ->join('customer_invoices as source_invoices', 'source_invoices.id', '=', 'returns.customer_invoice_id')
+                ->where('returns.company_id', $companyId)
+                ->where('source_invoices.sales_order_id', $invoice->sales_order_id)
+                ->where('lines.product_id', $productId)->where('lines.condition', 'resellable')
+                ->whereIn('returns.status', ['draft', 'posted'])
+                ->where('returns.id', '!=', $salesReturn->id)
+                ->sum('lines.quantity');
+
+            $priorReservations = DB::table('customer_sales_return_fifo_allocations as reservations')
+                ->join('customer_sales_return_lines as lines', 'lines.id', '=', 'reservations.customer_sales_return_line_id')
+                ->join('customer_sales_returns as returns', 'returns.id', '=', 'lines.customer_sales_return_id')
+                ->join('customer_invoices as source_invoices', 'source_invoices.id', '=', 'returns.customer_invoice_id')
+                ->where('returns.company_id', $companyId)
+                ->where('source_invoices.sales_order_id', $invoice->sales_order_id)
+                ->where('lines.product_id', $productId)->where('lines.condition', 'resellable')
+                ->whereIn('returns.status', ['draft', 'posted'])
+                ->where('returns.id', '!=', $salesReturn->id)
+                ->select('reservations.source_stock_movement_id', 'reservations.source_inventory_cost_layer_id')
+                ->selectRaw('SUM(reservations.quantity) AS reserved_quantity')
+                ->groupBy('reservations.source_stock_movement_id', 'reservations.source_inventory_cost_layer_id')
+                ->get();
+
+            $reserved = [];
+            foreach ($priorReservations as $row) {
+                $reserved[$row->source_stock_movement_id.'|'.$row->source_inventory_cost_layer_id] = (float) $row->reserved_quantity;
+            }
+            $allocatedPreviously = array_sum($reserved);
+            $legacyUnmapped = max(0, round($previousQuantity - $allocatedPreviously, 3));
+
+            $available = $sourceLayers->map(function ($row) use ($reserved) {
+                $key = $row->stock_movement_id.'|'.$row->inventory_cost_layer_id;
+                return [
+                    'source_stock_movement_id' => (int) $row->stock_movement_id,
+                    'source_inventory_cost_layer_id' => (int) $row->inventory_cost_layer_id,
+                    'unit_cost' => (float) $row->unit_cost,
+                    'remaining' => max(0, round((float) $row->quantity - (float) ($reserved[$key] ?? 0), 3)),
+                ];
+            })->all();
+
+            // Returns created before FIFO provenance was introduced have no layer
+            // reservation rows. Reserve their quantity against the oldest source
+            // allocations so later returns cannot claim the same original stock.
+            foreach ($available as &$candidate) {
+                if ($legacyUnmapped <= 0.0005) {
+                    break;
+                }
+                $take = min($legacyUnmapped, $candidate['remaining']);
+                $candidate['remaining'] = round($candidate['remaining'] - $take, 3);
+                $legacyUnmapped = round($legacyUnmapped - $take, 3);
+            }
+            unset($candidate);
+            if ($legacyUnmapped > 0.0005) {
+                throw ValidationException::withMessages(['inventory' => 'Legacy returned quantities exceed reconstructable FIFO issue layers. Reconcile historical sales returns before proceeding.']);
+            }
+
+            foreach ($lines as $returnLine) {
+                $remaining = (float) $returnLine->quantity;
+                foreach ($available as &$candidate) {
+                    if ($remaining <= 0.0005) {
+                        break;
+                    }
+                    if ($candidate['remaining'] <= 0.0005) {
+                        continue;
+                    }
+                    $take = min($remaining, $candidate['remaining']);
+                    DB::table('customer_sales_return_fifo_allocations')->insert([
+                        'company_id' => $companyId,
+                        'customer_sales_return_line_id' => $returnLine->id,
+                        'source_stock_movement_id' => $candidate['source_stock_movement_id'],
+                        'source_inventory_cost_layer_id' => $candidate['source_inventory_cost_layer_id'],
+                        'quantity' => round($take, 3),
+                        'unit_cost' => $candidate['unit_cost'],
+                        'cost_value' => round($take * $candidate['unit_cost'], 4),
+                        'created_at' => now(), 'updated_at' => now(),
+                    ]);
+                    $candidate['remaining'] = round($candidate['remaining'] - $take, 3);
+                    $remaining = round($remaining - $take, 3);
+                }
+                unset($candidate);
+
+                if ($remaining > 0.0005) {
+                    throw ValidationException::withMessages([
+                        'inventory' => 'The resellable return quantity exceeds unreserved FIFO layers from the original shipments.',
+                    ]);
+                }
+            }
+        }
     }
 
     public function cancel(Request $request, int $salesReturn)
@@ -230,16 +372,26 @@ class CustomerSalesReturnController extends Controller
                     ->orderBy('occurred_at')->orderBy('id')
                     ->lockForUpdate()->get();
 
+                $order = SalesOrder::where('company_id', $companyId)->lockForUpdate()->findOrFail($invoice->sales_order_id);
+                $issues = StockMovement::where('company_id', $companyId)
+                    ->where('warehouse_id', $order->warehouse_id)
+                    ->where('reference_type', 'sales_order')
+                    ->where('reference_id', $invoice->sales_order_id)
+                    ->where('product_id', $productId)
+                    ->where('movement_type', 'issue')
+                    ->orderBy('occurred_at')->orderBy('id')
+                    ->lockForUpdate()->get();
+
                 $issuedQuantity = (float) $issues->sum(fn ($issue) => (float) $issue->quantity);
-                $issuedCostValue = (float) $issues->sum(fn ($issue) => (float) ($issue->cost_value ?? ((float) $issue->quantity * (float) $issue->unit_cost)));
-                if ($issues->isEmpty() || $issuedQuantity <= 0 || $issuedCostValue < 0) {
+                if ($issues->isEmpty() || $issuedQuantity <= 0) {
                     throw ValidationException::withMessages(['inventory' => 'Original sales issue movements were not found; reconcile the inventory ledger before restocking this return.']);
                 }
 
                 $previousResellable = (float) DB::table('customer_sales_return_lines as l')
                     ->join('customer_sales_returns as r', 'r.id', '=', 'l.customer_sales_return_id')
+                    ->join('customer_invoices as source_invoices', 'source_invoices.id', '=', 'r.customer_invoice_id')
                     ->where('r.company_id', $companyId)
-                    ->where('r.customer_invoice_id', $invoice->id)
+                    ->where('source_invoices.sales_order_id', $invoice->sales_order_id)
                     ->where('l.product_id', $productId)
                     ->where('l.condition', 'resellable')
                     ->whereIn('r.status', ['draft', 'posted'])
@@ -250,8 +402,39 @@ class CustomerSalesReturnController extends Controller
                     throw ValidationException::withMessages(['inventory' => 'Resellable return quantity exceeds the original fulfilled quantity after other draft and posted returns.']);
                 }
 
-                $unitCost = $issuedCostValue / $issuedQuantity;
-                $movementCost = round($unitCost * $currentReturnQuantity, 2);
+                $valuationMethod = DB::table('inventory_valuation_settings')->where('company_id', $companyId)->value('valuation_method') ?? 'weighted_average';
+                $fifoRestorations = null;
+                if ($valuationMethod === 'fifo') {
+                    $fifoRows = collect();
+                    foreach ($productLines as $returnLine) {
+                        $rows = DB::table('customer_sales_return_fifo_allocations')
+                            ->where('customer_sales_return_line_id', $returnLine->id)
+                            ->lockForUpdate()->get();
+                        if (abs((float) $rows->sum('quantity') - (float) $returnLine->quantity) > 0.0005) {
+                            throw ValidationException::withMessages([
+                                'inventory' => 'Exact FIFO layer reservations are missing for return line '.$returnLine->id.'. Cancel and recreate the draft after reconciling source issue layers.',
+                            ]);
+                        }
+                        $fifoRows = $fifoRows->concat($rows);
+                    }
+                    $fifoRestorations = $fifoRows->map(fn ($row) => [
+                        'source_stock_movement_id' => (int) $row->source_stock_movement_id,
+                        'source_inventory_cost_layer_id' => (int) $row->source_inventory_cost_layer_id,
+                        'quantity' => (float) $row->quantity,
+                        'unit_cost' => (float) $row->unit_cost,
+                        'cost_value' => (float) $row->cost_value,
+                    ])->all();
+                    $movementCost = round((float) $fifoRows->sum('cost_value'), 2);
+                    $unitCost = $currentReturnQuantity > 0 ? $movementCost / $currentReturnQuantity : 0;
+                } else {
+                    $issuedCostValue = (float) $issues->sum(fn ($issue) => (float) ($issue->cost_value ?? ((float) $issue->quantity * (float) $issue->unit_cost)));
+                    if ($issuedCostValue < 0) {
+                        throw ValidationException::withMessages(['inventory' => 'Original sales issue valuation is invalid. Reconcile the inventory ledger before restocking this return.']);
+                    }
+                    $unitCost = $issuedQuantity > 0 ? $issuedCostValue / $issuedQuantity : 0;
+                    $movementCost = round($unitCost * $currentReturnQuantity, 2);
+                }
+
                 $movement = InventoryLedger::record(
                     $companyId,
                     (int) $warehouse->id,
@@ -263,12 +446,23 @@ class CustomerSalesReturnController extends Controller
                     'customer_sales_return',
                     $document->id,
                     'Resellable customer return '.$document->return_number,
-                    $movementCost
+                    $movementCost,
+                    $fifoRestorations
                 );
-                $sourceIssueIds = $issues->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+
                 foreach ($productLines as $returnLine) {
+                    if ($valuationMethod === 'fifo') {
+                        $lineAllocations = DB::table('customer_sales_return_fifo_allocations')
+                            ->where('customer_sales_return_line_id', $returnLine->id)->orderBy('id')->get();
+                        $sourceIssueIds = $lineAllocations->pluck('source_stock_movement_id')->unique()->map(fn ($id) => (int) $id)->values()->all();
+                        DB::table('customer_sales_return_fifo_allocations')
+                            ->where('customer_sales_return_line_id', $returnLine->id)
+                            ->update(['stock_movement_id' => $movement->id, 'updated_at' => now()]);
+                    } else {
+                        $sourceIssueIds = $issues->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+                    }
                     $returnLine->update([
-                        'original_issue_movement_id' => $sourceIssueIds[0],
+                        'original_issue_movement_id' => $sourceIssueIds[0] ?? null,
                         'original_issue_movement_ids' => $sourceIssueIds,
                         'stock_movement_id' => $movement->id,
                     ]);
