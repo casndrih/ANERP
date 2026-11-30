@@ -39,7 +39,7 @@ The signature is HMAC-SHA256 over the exact raw request bytes. ANERP compares it
 }
 ```
 
-Supported event types: `authorization.approved`, `authorization.declined`, `reversal.confirmed`, and `reversal.failed`. The internal ANERP transaction ID is required to avoid ambiguous transaction-number matches across companies. Amount and currency are checked when supplied.
+Supported event types: `authorization.approved`, `authorization.declined`, `reversal.confirmed`, and `reversal.failed`. The internal ANERP transaction ID is required to avoid ambiguous transaction-number matches across companies. Amount and currency are required and checked against the POS transaction; only PGK callbacks are currently accepted.
 
 ## Processing and accounting safety
 

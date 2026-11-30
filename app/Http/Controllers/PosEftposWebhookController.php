@@ -88,7 +88,8 @@ class PosEftposWebhookController extends Controller
                     $needsReconciliation = true;
                 }
             }
-            if ($currentStatus === 'reversed' && $nextStatus !== 'reversed') {
+            if (in_array($currentStatus, ['reversed', 'reversed_after_settlement'], true)
+                && !in_array($nextStatus, ['reversed', 'reversed_after_settlement'], true)) {
                 abort(409, 'A reversed EFTPOS transaction cannot transition back to an authorization state.');
             }
             if ($currentStatus === 'declined' && $nextStatus === 'authorized') {
