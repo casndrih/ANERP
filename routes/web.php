@@ -61,8 +61,8 @@ Route::middleware(['auth', 'throttle:10,1'])->group(function () {
     Route::post('/mfa/challenge', [MfaController::class, 'verifyChallenge'])->name('mfa.challenge.verify');
 });
 
-Route::post('/webhooks/eftpos/{provider}', [\App\\Http\\Controllers\\PosEftposWebhookController::class, 'receive'])
-    ->withoutMiddleware([\Illuminate\\Foundation\\Http\\Middleware\\ValidateCsrfToken::class])
+Route::post('/webhooks/eftpos/{provider}', [\App\Http\Controllers\PosEftposWebhookController::class, 'receive'])
+    ->withoutMiddleware([\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class])
     ->middleware('throttle:120,1')
     ->name('webhooks.eftpos.receive');
 
