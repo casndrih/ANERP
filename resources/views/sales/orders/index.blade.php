@@ -27,7 +27,7 @@
 <div class="space-y-1">
 @foreach($order->binAllocations as $allocation)
 <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-<span>{{ $allocation->orderLine?->product?->sku }} · {{ $allocation->warehouseBin?->code }} ({{ $allocation->warehouseBin?->bin_type }})</span>
+<span>{{ $allocation->orderLine?->product?->sku }} · {{ $allocation->warehouseBin?->code }} ({{ $allocation->warehouseBin?->bin_type }}) · Barcode {{ $allocation->warehouseBin?->barcode }}</span>
 <span class="tabular-nums">Reserved {{ number_format((float)$allocation->reserved_quantity,3) }} · Picked {{ number_format((float)$allocation->picked_quantity,3) }} · Remaining {{ number_format(max(0,(float)$allocation->reserved_quantity-(float)$allocation->picked_quantity),3) }}</span>
 </div>
 @endforeach
