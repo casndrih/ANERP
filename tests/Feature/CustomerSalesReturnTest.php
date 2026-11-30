@@ -110,6 +110,59 @@ final class CustomerSalesReturnTest extends TestCase
         ]);
     }
 
+    public function test_fifo_return_rebuilds_legacy_issue_provenance_and_restores_original_cost_layers(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $invoice, $invoiceLine, $creator, $poster, $accounts] = $this->fixture(true);
+        $issues = DB::table('stock_movements')
+            ->where('company_id', $company->id)->where('reference_type', 'sales_order')
+            ->where('reference_id', $invoice->sales_order_id)->where('movement_type', 'issue')->orderBy('id')->get();
+        $this->assertCount(2, $issues);
+
+        // Simulate movements created before the FIFO provenance ledger existed.
+        DB::table('inventory_cost_layer_movements')->whereIn('stock_movement_id', $issues->pluck('id'))
+            ->where('direction', 'out')->delete();
+
+        $this->createDraftReturn($company, $warehouse, $invoice, $invoiceLine, $creator, 'SR-FIFO-001', 'resellable', 3)
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        $salesReturn = DB::table('customer_sales_returns')->where('return_number', 'SR-FIFO-001')->first();
+        $returnLine = DB::table('customer_sales_return_lines')->where('customer_sales_return_id', $salesReturn->id)->first();
+        $reservations = DB::table('customer_sales_return_fifo_allocations')
+            ->where('customer_sales_return_line_id', $returnLine->id)->orderBy('id')->get();
+        $this->assertCount(2, $reservations);
+        self::assertSame(2.0, (float) $reservations[0]->quantity);
+        self::assertSame(3.0, (float) $reservations[0]->unit_cost);
+        self::assertSame(1.0, (float) $reservations[1]->quantity);
+        self::assertSame(9.0, (float) $reservations[1]->unit_cost);
+        self::assertSame(15.0, round((float) $reservations->sum('cost_value'), 2));
+
+        $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
+            ->post(route('sales.returns.post', $salesReturn->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $returnLine = DB::table('customer_sales_return_lines')->where('id', $returnLine->id)->first();
+        $movement = DB::table('stock_movements')->where('id', $returnLine->stock_movement_id)->first();
+        self::assertSame('customer_return', $movement->movement_type);
+        self::assertSame(15.0, (float) $movement->cost_value);
+        $restored = DB::table('inventory_cost_layer_movements')
+            ->where('stock_movement_id', $movement->id)->where('direction', 'in')->orderBy('allocation_sequence')->get();
+        $this->assertCount(2, $restored);
+        self::assertSame([2.0, 1.0], $restored->pluck('quantity')->map(fn ($v) => (float) $v)->all());
+        self::assertSame([3.0, 9.0], $restored->pluck('unit_cost')->map(fn ($v) => (float) $v)->all());
+        self::assertSame(
+            $reservations->pluck('source_inventory_cost_layer_id')->all(),
+            $restored->pluck('source_inventory_cost_layer_id')->all()
+        );
+        self::assertSame($movement->id, (int) DB::table('customer_sales_return_fifo_allocations')
+            ->where('customer_sales_return_line_id', $returnLine->id)->value('stock_movement_id'));
+        self::assertSame(5.0, InventoryLedger::onHand($company->id, $warehouse->id, $product->id));
+        $this->assertDatabaseHas('journal_lines', [
+            'account_id' => $accounts['inventory']->id, 'debit' => '15.00', 'credit' => '0.00',
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'account_id' => $accounts['cogs']->id, 'debit' => '0.00', 'credit' => '15.00',
+        ]);
+    }
+
     public function test_return_quantity_cannot_exceed_invoiced_quantity_and_cancelled_draft_releases_reservation(): void
     {
         [$company, $branch, $warehouse, $customer, $product, $invoice, $invoiceLine, $creator] = $this->fixture();
@@ -152,7 +205,7 @@ final class CustomerSalesReturnTest extends TestCase
             ]);
     }
 
-    private function fixture(): array
+    private function fixture(bool $fifo = false): array
     {
         $company = Company::create([
             'name' => 'Sales Returns Co', 'is_active' => true,
@@ -180,9 +233,21 @@ final class CustomerSalesReturnTest extends TestCase
             'net_amount' => 500, 'gst_rate' => 10, 'gst_amount' => 50, 'total_amount' => 550,
             'created_by' => $creator->id,
         ]);
-        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'test_opening');
-        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 2, 3, $creator->id, 'sales_order', $order->id, 'First sales shipment');
-        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 3, 3, $creator->id, 'sales_order', $order->id, 'Second sales shipment');
+        if ($fifo) {
+            DB::table('inventory_valuation_settings')->insert([
+                'company_id' => $company->id, 'valuation_method' => 'fifo',
+                'updated_by' => $creator->id, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 2, 3, $creator->id, 'test_opening');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'purchase_receipt', 3, 9, $creator->id, 'test_purchase');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 3, 3, $creator->id, 'sales_order', $order->id, 'First FIFO shipment');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'purchase_receipt', 2, 6, $creator->id, 'test_purchase');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 2, 6, $creator->id, 'sales_order', $order->id, 'Second FIFO shipment');
+        } else {
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'test_opening');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 2, 3, $creator->id, 'sales_order', $order->id, 'First sales shipment');
+            InventoryLedger::record($company->id, $warehouse->id, $product->id, 'issue', 3, 3, $creator->id, 'sales_order', $order->id, 'Second sales shipment');
+        }
 
         $invoice = CustomerInvoice::create([
             'company_id' => $company->id, 'branch_id' => $branch->id, 'customer_id' => $customer->id,
