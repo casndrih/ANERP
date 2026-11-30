@@ -47,6 +47,44 @@
 <div class="rounded-2xl bg-white p-5 shadow-sm"><h2 class="mb-3 font-semibold">Cash refund approvals</h2><div class="space-y-3">@forelse($refunds as $refund)<div class="rounded-xl bg-slate-50 p-3"><div class="flex justify-between gap-2"><div><b>Refund #{{ $refund->id }}</b><p class="text-xs text-slate-500">{{ $refund->credit_note_number }} · {{ $refund->session_number }} · {{ $refund->creator_name }}</p><p class="text-xs text-slate-500">{{ $refund->reason }}</p></div><div class="text-right"><b>K {{ number_format((float)$refund->amount,2) }}</b><p class="text-xs uppercase text-slate-500">{{ $refund->status }}</p></div></div>@if($refund->status==='draft')<div class="mt-2 flex gap-2"><form method="POST" action="{{ route('sales.pos.refunds.post',$refund->id) }}">@csrf<button class="rounded-full bg-blue-600 px-4 py-2 text-xs text-white">Post refund</button></form><form method="POST" action="{{ route('sales.pos.refunds.cancel',$refund->id) }}">@csrf<button class="rounded-full bg-white px-4 py-2 text-xs text-red-700 shadow-sm">Cancel</button></form></div>@endif</div>@empty<p class="text-sm text-slate-500">No cash refund requests.</p>@endforelse</div></div>
 <div class="rounded-2xl bg-white p-5 shadow-sm"><h2 class="mb-3 font-semibold">POS void approvals</h2><div class="space-y-3">@forelse($voids as $void)<div class="rounded-xl bg-slate-50 p-3"><div class="flex justify-between gap-2"><div><b>Void #{{ $void->id }} · {{ $void->transaction_number }}</b><p class="text-xs text-slate-500">{{ $void->invoice_number }} · {{ $void->session_number }} · {{ $void->creator_name }}</p><p class="text-xs text-slate-500">{{ $void->reason }}</p></div><div class="text-right"><b>K {{ number_format((float)$void->amount,2) }}</b><p class="text-xs uppercase text-slate-500">{{ $void->status }}</p></div></div>@if($void->status==='draft')<div class="mt-2 flex gap-2"><form method="POST" action="{{ route('sales.pos.voids.post',$void->id) }}">@csrf<button class="rounded-full bg-blue-600 px-4 py-2 text-xs text-white">Post void</button></form><form method="POST" action="{{ route('sales.pos.voids.cancel',$void->id) }}">@csrf<button class="rounded-full bg-white px-4 py-2 text-xs text-red-700 shadow-sm">Cancel</button></form></div>@endif</div>@empty<p class="text-sm text-slate-500">No POS void requests.</p>@endforelse</div></div>
 </section>
+
+<section class="rounded-2xl bg-white p-5 shadow-sm space-y-4">
+    <div><h2 class="font-semibold">EFTPOS chargebacks and post-settlement reversals</h2><p class="text-sm text-slate-500">Raise a finance case only for a signed provider-confirmed reversal after settlement. A separate finance poster records the clearing adjustment, provider fee and bank debit.</p></div>
+    @php($eligibleReversalEvents = $eftposProviderEvents->where('event_type','reversal.confirmed')->filter(fn($event) => $event->processing_status === 'needs_reconciliation'))
+    @if($eligibleReversalEvents->isNotEmpty())
+        @foreach($eligibleReversalEvents as $event)
+            <form method="POST" action="{{ route('sales.pos.eftpos-reversals.store') }}" class="grid gap-2 rounded-xl bg-slate-50 p-3 md:grid-cols-3">@csrf
+                <input type="hidden" name="provider_event_id" value="{{ $event->id }}">
+                <div class="md:col-span-3"><strong>{{ $event->provider }} · {{ $event->transaction_number }}</strong><p class="text-xs text-slate-500">Provider event {{ $event->event_id }} · {{ $event->provider_reference ?: 'No provider reference' }} · {{ $event->received_at }}</p></div>
+                <input name="case_reference" required maxlength="120" placeholder="Chargeback case reference" class="rounded-xl bg-white p-3">
+                <input name="reason_code" maxlength="80" placeholder="Provider reason code" class="rounded-xl bg-white p-3">
+                <input type="date" name="chargeback_date" required class="rounded-xl bg-white p-3">
+                <input type="number" name="amount" required min="0.01" step="0.01" placeholder="Reversal amount (K)" class="rounded-xl bg-white p-3">
+                <input type="number" name="provider_fee" required min="0" step="0.01" value="0" placeholder="Provider fee (K)" class="rounded-xl bg-white p-3">
+                <input name="evidence_reference" maxlength="500" placeholder="Evidence document reference / URL" class="rounded-xl bg-white p-3">
+                <textarea name="reason" required maxlength="500" rows="2" placeholder="Dispute / chargeback reason" class="rounded-xl bg-white p-3 md:col-span-3"></textarea>
+                <button class="w-fit rounded-full bg-blue-600 px-5 py-2.5 text-white">Create reversal case</button>
+            </form>
+        @endforeach
+    @else
+        <p class="rounded-xl bg-slate-50 p-3 text-sm text-slate-500">No provider-confirmed post-settlement reversals are awaiting a finance case.</p>
+    @endif
+    <div class="space-y-3"><h3 class="font-semibold">Reversal case register</h3>
+        @forelse($eftposReversalCases as $case)
+            <article class="rounded-xl bg-slate-50 p-3 text-sm">
+                <div class="flex flex-wrap justify-between gap-2"><div><strong>{{ $case->case_reference }} · {{ $case->transaction_number }}</strong><p class="text-xs text-slate-500">{{ $case->provider_name }} · {{ $case->provider_reference ?: 'No provider reference' }} · {{ $case->creator_name }}</p><p class="mt-1">{{ $case->reason }}</p>@if($case->evidence_reference)<p class="text-xs text-slate-500">Evidence: {{ $case->evidence_reference }}</p>@endif</div><div class="text-right"><strong>K{{ number_format((float)$case->amount,2) }}</strong><p class="text-xs uppercase text-slate-500">{{ $case->status }}</p><p class="text-xs text-slate-500">Fee K{{ number_format((float)$case->provider_fee,2) }}</p></div></div>
+                @if($case->status === 'draft')
+                    <div class="mt-2 flex flex-wrap gap-2"><form method="POST" action="{{ route('sales.pos.eftpos-reversals.post',$case->id) }}">@csrf<button class="rounded-full bg-blue-600 px-4 py-2 text-xs text-white">Approve & post (independent finance user)</button></form><form method="POST" action="{{ route('sales.pos.eftpos-reversals.cancel',$case->id) }}">@csrf<button class="rounded-full bg-white px-4 py-2 text-xs text-red-700 shadow-sm">Cancel draft</button></form></div>
+                @else
+                    <p class="mt-2 text-xs text-slate-500">Posted by {{ $case->poster_name ?: '—' }} · {{ $case->posted_at ?: '—' }} · bank debit awaits reconciliation</p>
+                @endif
+            </article>
+        @empty
+            <p class="text-sm text-slate-500">No EFTPOS reversal cases recorded.</p>
+        @endforelse
+    </div>
+</section>
+
 </main></body></html>
 
 

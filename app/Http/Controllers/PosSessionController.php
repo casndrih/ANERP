@@ -113,6 +113,16 @@ class PosSessionController extends Controller
             ->select('events.*', 'transactions.transaction_number', 'transactions.eftpos_provider')
             ->orderByDesc('events.received_at')->limit(100)->get();
 
+
+        $eftposReversalCases = DB::table('pos_eftpos_reversal_cases as cases')
+            ->join('pos_transactions as transactions', 'transactions.id', '=', 'cases.pos_transaction_id')
+            ->join('users as creators', 'creators.id', '=', 'cases.created_by')
+            ->leftJoin('users as posters', 'posters.id', '=', 'cases.posted_by')
+            ->where('cases.company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('cases.branch_id', $branchId))
+            ->select('cases.*', 'transactions.transaction_number', 'creators.name as creator_name', 'posters.name as poster_name')
+            ->orderByDesc('cases.created_at')->limit(60)->get();
+
         return view('sales.pos.index', [
             'sessions' => $sessions,
             'openSessions' => $openSessions,
@@ -132,6 +142,7 @@ class PosSessionController extends Controller
             'eftposTransactions' => $eftposTransactions,
             'eftposSettlements' => $eftposSettlements,
             'eftposProviderEvents' => $eftposProviderEvents,
+            'eftposReversalCases' => $eftposReversalCases,
             'invoices' => CustomerInvoice::with('customer')->where('company_id', $companyId)
                 ->where('status', 'posted')->where('currency', 'PGK')
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))

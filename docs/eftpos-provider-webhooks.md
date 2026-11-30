@@ -48,3 +48,10 @@ Supported event types: `authorization.approved`, `authorization.declined`, `reve
 - A declined authorization or a reversal confirmed after a settlement is flagged for finance reconciliation. A reversal before settlement is excluded from future settlement selection.
 - Webhooks update provider status and audit history only. They never create journals, reverse customer receipts, issue credit notes or create bank transactions. Those actions require a separate authorized ANERP workflow.
 - This is a stable integration contract, not a claim that a particular bank/acquirer API is connected. A provider adapter must translate the provider's signed callbacks into this contract.
+
+
+## Post-settlement chargeback accounting
+
+A signed \`reversal.confirmed\` event received after a posted settlement is only flagged for reconciliation; it does not create accounting entries. Finance users with \`finance.create\` raise a reversal case against that exact verified event and the original posted settlement. The case records provider/case references, reason code and narrative, evidence reference, chargeback date, amount and provider fee. Only a different user with \`finance.post\` can approve and post it.
+
+Posting creates a new balanced journal: debit EFTPOS clearing (account 1160) for the reversed sale amount, debit merchant-fee expense (6450) for any provider fee, and credit the original settlement bank ledger for the total bank debit. A corresponding unreconciled outbound bank transaction is created. The original POS receipt, settlement journal and settlement record are never edited. The case amount is capped by the remaining transaction value and the provider event can be used only once. This workflow records evidence references; it does not upload or store cardholder data.
