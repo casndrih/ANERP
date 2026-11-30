@@ -504,6 +504,8 @@ final class SalesOrderWorkflowTest extends TestCase
         $this->assertSame(0.0, (float) $allocation->picked_quantity);
         $this->assertSame(3.0, (float) DB::table('stock_bin_movements')->where('warehouse_bin_id',$bin->id)->where('product_id',$product->id)
             ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance'));
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->get(route('inventory.bins.index'))->assertOk()->assertSee('BIN-DN-CANCEL')->assertSee('3.000');
         $this->assertDatabaseHas('sales_dispatch_lines', ['sales_dispatch_id'=>$manifest->id,'picked_quantity'=>0]);
 
         $this->actingAs($fulfiller)->withSession($session($fulfiller))

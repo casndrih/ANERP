@@ -262,7 +262,7 @@ class SalesOrderController extends Controller
         }
 
         $binIds = $bins->pluck('id')->all();
-        $in = "movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in')";
+        $in = "movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return')";
         $out = "movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out')";
         $balances = DB::table('stock_bin_movements')->where('company_id', $companyId)
             ->where('warehouse_id', $warehouseId)->where('product_id', $productId)->whereIn('warehouse_bin_id', $binIds)
