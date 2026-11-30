@@ -202,6 +202,79 @@ final class PosSessionTest extends TestCase
             ->assertSessionHasErrors('eftpos_transaction_ids');
     }
 
+    public function test_signed_eftpos_webhooks_are_idempotent_and_record_reversals_without_posting_accounting(): void
+    {
+        [$company, $branch, $warehouse, $cashDrawer, $customer, $cashier, $manager, $invoice] = $this->fixture();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $warehouse->id, 'cash_bank_account_id' => $cashDrawer->id,
+                'session_number' => 'TILL-WEBHOOK-001', 'opening_float' => 20,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $session = DB::table('pos_sessions')->where('session_number', 'TILL-WEBHOOK-001')->first();
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.sale', $session->id), [
+                'invoice_id' => $invoice->id, 'transaction_number' => 'POS-WEBHOOK-001',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Example Acquirer',
+                'eftpos_terminal_id' => 'TERM-001', 'eftpos_authorization_code' => 'AUTH-MANUAL',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $transaction = DB::table('pos_transactions')->where('transaction_number', 'POS-WEBHOOK-001')->first();
+        config()->set('eftpos.webhook_secrets.example-acquirer', str_repeat('s', 48));
+
+        $payload = [
+            'event_id' => 'EVT-AUTH-001', 'event_type' => 'authorization.approved',
+            'pos_transaction_id' => $transaction->id, 'provider_reference' => 'ACQ-REF-001',
+            'terminal_id' => 'TERM-001', 'authorization_code' => 'AUTH-001',
+            'amount' => (float) $transaction->amount, 'currency' => 'PGK',
+            'occurred_at' => '2026-12-01T10:15:00+10:00',
+        ];
+        $raw = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        $url = route('webhooks.eftpos.receive', 'example-acquirer');
+        $headers = ['CONTENT_TYPE' => 'application/json', 'HTTP_X_ANERP_SIGNATURE' => 'invalid'];
+        $this->call('POST', $url, [], [], [], $headers, $raw)->assertUnauthorized();
+        $this->assertDatabaseMissing('pos_eftpos_provider_events', ['event_id' => 'EVT-AUTH-001']);
+
+        $headers['HTTP_X_ANERP_SIGNATURE'] = hash_hmac('sha256', $raw, str_repeat('s', 48));
+        $beforeJournals = DB::table('journal_entries')->where('company_id', $company->id)->count();
+        $this->call('POST', $url, [], [], [], $headers, $raw)
+            ->assertOk()->assertJson(['accepted' => true, 'duplicate' => false, 'processing_status' => 'processed']);
+        $this->call('POST', $url, [], [], [], $headers, $raw)
+            ->assertOk()->assertJson(['accepted' => true, 'duplicate' => true, 'processing_status' => 'processed']);
+
+        $approved = DB::table('pos_transactions')->where('id', $transaction->id)->first();
+        self::assertSame('authorized', $approved->eftpos_provider_status);
+        self::assertSame('ACQ-REF-001', $approved->eftpos_provider_reference);
+        $this->assertDatabaseHas('pos_eftpos_provider_events', [
+            'provider' => 'example-acquirer', 'event_id' => 'EVT-AUTH-001',
+            'pos_transaction_id' => $transaction->id, 'signature_verified' => true,
+            'processing_status' => 'processed',
+        ]);
+
+        $changedPayload = array_merge($payload, ['provider_reference' => 'DIFFERENT-REF']);
+        $changedRaw = json_encode($changedPayload, JSON_UNESCAPED_SLASHES);
+        $changedHeaders = ['CONTENT_TYPE' => 'application/json',
+            'HTTP_X_ANERP_SIGNATURE' => hash_hmac('sha256', $changedRaw, str_repeat('s', 48))];
+        $this->call('POST', $url, [], [], [], $changedHeaders, $changedRaw)->assertStatus(409);
+
+        $reversal = array_merge($payload, [
+            'event_id' => 'EVT-REV-001', 'event_type' => 'reversal.confirmed',
+            'provider_reference' => 'ACQ-REF-001',
+        ]);
+        $reversalRaw = json_encode($reversal, JSON_UNESCAPED_SLASHES);
+        $reversalHeaders = ['CONTENT_TYPE' => 'application/json',
+            'HTTP_X_ANERP_SIGNATURE' => hash_hmac('sha256', $reversalRaw, str_repeat('s', 48))];
+        $this->call('POST', $url, [], [], [], $reversalHeaders, $reversalRaw)
+            ->assertOk()->assertJson(['accepted' => true, 'duplicate' => false, 'processing_status' => 'processed']);
+
+        $reversed = DB::table('pos_transactions')->where('id', $transaction->id)->first();
+        self::assertSame('reversed', $reversed->eftpos_provider_status);
+        self::assertSame($beforeJournals, DB::table('journal_entries')->where('company_id', $company->id)->count());
+        $this->assertDatabaseHas('pos_eftpos_provider_events', [
+            'event_id' => 'EVT-REV-001', 'event_type' => 'reversal.confirmed',
+            'processing_status' => 'processed',
+        ]);
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'POS Co', 'is_active' => true]);
