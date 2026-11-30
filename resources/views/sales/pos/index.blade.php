@@ -48,3 +48,17 @@
 <div class="rounded-2xl bg-white p-5 shadow-sm"><h2 class="mb-3 font-semibold">POS void approvals</h2><div class="space-y-3">@forelse($voids as $void)<div class="rounded-xl bg-slate-50 p-3"><div class="flex justify-between gap-2"><div><b>Void #{{ $void->id }} · {{ $void->transaction_number }}</b><p class="text-xs text-slate-500">{{ $void->invoice_number }} · {{ $void->session_number }} · {{ $void->creator_name }}</p><p class="text-xs text-slate-500">{{ $void->reason }}</p></div><div class="text-right"><b>K {{ number_format((float)$void->amount,2) }}</b><p class="text-xs uppercase text-slate-500">{{ $void->status }}</p></div></div>@if($void->status==='draft')<div class="mt-2 flex gap-2"><form method="POST" action="{{ route('sales.pos.voids.post',$void->id) }}">@csrf<button class="rounded-full bg-blue-600 px-4 py-2 text-xs text-white">Post void</button></form><form method="POST" action="{{ route('sales.pos.voids.cancel',$void->id) }}">@csrf<button class="rounded-full bg-white px-4 py-2 text-xs text-red-700 shadow-sm">Cancel</button></form></div>@endif</div>@empty<p class="text-sm text-slate-500">No POS void requests.</p>@endforelse</div></div>
 </section>
 </main></body></html>
+
+
+<section class="rounded-2xl bg-white p-5 shadow-sm space-y-3">
+    <div><h2 class="font-semibold">EFTPOS provider event inbox</h2><p class="text-sm text-slate-500">Signed authorization and reversal callbacks are recorded for audit. Provider callbacks never post journals or reverse receipts automatically.</p></div>
+    @forelse($eftposProviderEvents as $event)
+        <article class="rounded-xl bg-slate-50 p-3 text-sm">
+            <div class="flex flex-wrap justify-between gap-2"><strong>{{ $event->provider }} · {{ $event->event_type }}</strong><span class="text-xs uppercase">{{ str_replace('_',' ',$event->processing_status) }}</span></div>
+            <p class="text-slate-600">{{ $event->transaction_number }} · {{ $event->provider_reference ?: 'No provider reference' }} · {{ $event->received_at }}</p>
+            @if($event->processing_message)<p class="mt-1 text-xs text-amber-700">{{ $event->processing_message }}</p>@endif
+        </article>
+    @empty
+        <p class="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No signed provider events received yet.</p>
+    @endforelse
+</section>

@@ -1,0 +1,50 @@
+# EFTPOS provider webhook contract
+
+ANERP accepts provider callbacks at `POST /webhooks/eftpos/{provider-slug}`.
+
+## Configuration
+
+Set `EFTPOS_WEBHOOK_SECRETS` to a JSON object mapping the lowercase provider slug to a dedicated random secret of at least 32 characters:
+
+```dotenv
+EFTPOS_WEBHOOK_SECRETS='{"example-acquirer":"replace-with-a-unique-32-plus-character-secret"}'
+```
+
+Do not reuse a production API key as the webhook signing secret. Keep secrets in the deployment secret store, not source control.
+
+## Signature
+
+Send the raw UTF-8 JSON request body with:
+
+```http
+Content-Type: application/json
+X-ANERP-Signature: sha256=<lowercase-hex-hmac>
+```
+
+The signature is HMAC-SHA256 over the exact raw request bytes. ANERP compares it in constant time. Requests without a configured provider secret or a valid signature are rejected.
+
+## Event body
+
+```json
+{
+  "event_id": "acquirer-unique-event-id",
+  "event_type": "authorization.approved",
+  "pos_transaction_id": 12345,
+  "provider_reference": "provider-transaction-reference",
+  "terminal_id": "terminal-001",
+  "authorization_code": "AUTH-123",
+  "amount": 120.00,
+  "currency": "PGK",
+  "occurred_at": "2026-12-01T10:15:00+10:00"
+}
+```
+
+Supported event types: `authorization.approved`, `authorization.declined`, `reversal.confirmed`, and `reversal.failed`. The internal ANERP transaction ID is required to avoid ambiguous transaction-number matches across companies. Amount and currency are checked when supplied.
+
+## Processing and accounting safety
+
+- Provider event IDs are unique per provider. An exact replay is acknowledged without applying the state change twice; reuse of an event ID with a different payload returns HTTP 409.
+- Each event is stored with its SHA-256 payload hash, verified-signature flag, provider timestamp and processing result. PAN, CVV, track data and full card payloads must never be sent to ANERP.
+- A declined authorization or a reversal confirmed after a settlement is flagged for finance reconciliation. A reversal before settlement is excluded from future settlement selection.
+- Webhooks update provider status and audit history only. They never create journals, reverse customer receipts, issue credit notes or create bank transactions. Those actions require a separate authorized ANERP workflow.
+- This is a stable integration contract, not a claim that a particular bank/acquirer API is connected. A provider adapter must translate the provider's signed callbacks into this contract.

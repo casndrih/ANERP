@@ -38,7 +38,7 @@ class PosEftposWebhookController extends Controller
         $data = validator($payload, [
             'event_id' => ['required', 'string', 'max:160'],
             'event_type' => ['required', 'string', 'in:authorization.approved,authorization.declined,reversal.confirmed,reversal.failed'],
-            'transaction_number' => ['required', 'string', 'max:80'],
+            'pos_transaction_id' => ['required', 'integer', 'min:1'],
             'provider_reference' => ['nullable', 'string', 'max:120'],
             'terminal_id' => ['nullable', 'string', 'max:80'],
             'authorization_code' => ['nullable', 'string', 'max:120'],
@@ -59,7 +59,7 @@ class PosEftposWebhookController extends Controller
             }
 
             $transaction = DB::table('pos_transactions')
-                ->where('transaction_number', $data['transaction_number'])
+                ->where('id', $data['pos_transaction_id'])
                 ->where('payment_method', 'eftpos')
                 ->lockForUpdate()->first();
             abort_unless($transaction, 404, 'The referenced ANERP EFTPOS transaction was not found.');
@@ -74,6 +74,20 @@ class PosEftposWebhookController extends Controller
 
             $nextStatus = self::EVENT_TYPES[$data['event_type']];
             $currentStatus = $transaction->eftpos_provider_status;
+            $needsReconciliation = false;
+            if ($data['event_type'] === 'authorization.declined') {
+                $needsReconciliation = true;
+            }
+            if ($data['event_type'] === 'reversal.confirmed') {
+                $settled = DB::table('pos_eftpos_settlement_lines as lines')
+                    ->join('pos_eftpos_settlements as settlements', 'settlements.id', '=', 'lines.pos_eftpos_settlement_id')
+                    ->where('lines.pos_transaction_id', $transaction->id)
+                    ->where('settlements.status', 'posted')->exists();
+                if ($settled) {
+                    $nextStatus = 'reversed_after_settlement';
+                    $needsReconciliation = true;
+                }
+            }
             if ($currentStatus === 'reversed' && $nextStatus !== 'reversed') {
                 abort(409, 'A reversed EFTPOS transaction cannot transition back to an authorization state.');
             }
@@ -94,8 +108,10 @@ class PosEftposWebhookController extends Controller
                 'currency' => isset($data['currency']) ? strtoupper($data['currency']) : null,
                 'payload_sha256' => $hash,
                 'signature_verified' => true,
-                'processing_status' => 'processed',
-                'processing_message' => 'Verified provider event recorded. Accounting was not changed by the webhook.',
+                'processing_status' => $needsReconciliation ? 'needs_reconciliation' : 'processed',
+                'processing_message' => $needsReconciliation
+                    ? 'Provider reported a decline or a reversal after settlement. Finance reconciliation is required; no accounting entries were changed.'
+                    : 'Verified provider event recorded. Accounting was not changed by the webhook.',
                 'provider_occurred_at' => $data['occurred_at'] ?? null,
                 'received_at' => $now,
                 'processed_at' => $now,
@@ -112,7 +128,7 @@ class PosEftposWebhookController extends Controller
                 'updated_at' => $now,
             ]);
 
-            return ['duplicate' => false, 'processing_status' => 'processed'];
+            return ['duplicate' => false, 'processing_status' => $needsReconciliation ? 'needs_reconciliation' : 'processed'];
         }, 3);
 
         return response()->json([

@@ -84,6 +84,7 @@ class PosSessionController extends Controller
             ->join('customers', 'customers.id', '=', 'pos_transactions.customer_id')
             ->where('pos_transactions.company_id', $companyId)->where('pos_transactions.payment_method', 'eftpos')
             ->where('pos_transactions.status', 'posted')
+            ->where(function ($q) { $q->whereNull('pos_transactions.eftpos_provider_status')->orWhereNotIn('pos_transactions.eftpos_provider_status', ['declined', 'reversed', 'reversed_after_settlement']); })
             ->when($branchId, fn ($q) => $q->where('pos_transactions.branch_id', $branchId))
             ->whereNotExists(function ($query) {
                 $query->selectRaw('1')->from('pos_eftpos_settlement_lines as settlement_lines')
@@ -105,6 +106,13 @@ class PosSessionController extends Controller
                 'creators.name as creator_name', 'posters.name as poster_name')
             ->orderByDesc('settlements.settlement_date')->orderByDesc('settlements.id')->limit(40)->get();
 
+        $eftposProviderEvents = DB::table('pos_eftpos_provider_events as events')
+            ->join('pos_transactions as transactions', 'transactions.id', '=', 'events.pos_transaction_id')
+            ->where('transactions.company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('transactions.branch_id', $branchId))
+            ->select('events.*', 'transactions.transaction_number', 'transactions.eftpos_provider')
+            ->orderByDesc('events.received_at')->limit(100)->get();
+
         return view('sales.pos.index', [
             'sessions' => $sessions,
             'openSessions' => $openSessions,
@@ -123,6 +131,7 @@ class PosSessionController extends Controller
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->orderBy('name')->get(),
             'eftposTransactions' => $eftposTransactions,
             'eftposSettlements' => $eftposSettlements,
+            'eftposProviderEvents' => $eftposProviderEvents,
             'invoices' => CustomerInvoice::with('customer')->where('company_id', $companyId)
                 ->where('status', 'posted')->where('currency', 'PGK')
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
