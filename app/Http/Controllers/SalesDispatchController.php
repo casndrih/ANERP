@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\CustomerInvoice;
 use App\Models\SalesDispatch;
 use App\Models\SalesOrder;
 use App\Support\CompanyAuthorizer;
@@ -675,6 +676,8 @@ class SalesDispatchController extends Controller
                 ]);
             }
 
+            $this->reconcileInvoiceForDispatch($manifest, $order, (int) $request->user()->id);
+
             $manifest->update([
                 'status' => 'dispatched',
                 'dispatched_by' => $request->user()->id,
@@ -683,6 +686,118 @@ class SalesDispatchController extends Controller
         });
 
         return back()->with('status', 'Picked quantities dispatched and issued from inventory. The manifest is now awaiting proof of delivery.');
+    }
+
+    private function reconcileInvoiceForDispatch(SalesDispatch $manifest, SalesOrder $order, int $userId): void
+    {
+        abort_unless($order->customer_invoice_id, 409, 'The sales order has no customer invoice to reconcile.');
+        $invoice = CustomerInvoice::where('company_id', $order->company_id)
+            ->lockForUpdate()->findOrFail($order->customer_invoice_id);
+        abort_unless(in_array($invoice->status, ['draft', 'posted'], true), 409, 'The sales-order invoice must be draft or posted before dispatch reconciliation.');
+
+        if ($invoice->status === 'draft') {
+            $shipped = DB::table('sales_dispatch_lines as lines')
+                ->join('sales_dispatches as dispatches', 'dispatches.id', '=', 'lines.sales_dispatch_id')
+                ->where('dispatches.sales_order_id', $order->id)
+                ->whereIn('dispatches.status', ['dispatched', 'delivered'])
+                ->select('lines.sales_order_line_id')
+                ->selectRaw('SUM(lines.quantity) AS shipped_quantity')
+                ->groupBy('lines.sales_order_line_id')
+                ->pluck('shipped_quantity', 'sales_order_line_id')
+                ->map(fn ($quantity) => (float) $quantity)
+                ->all();
+
+            foreach ($manifest->lines as $dispatchLine) {
+                $lineId = (int) $dispatchLine->sales_order_line_id;
+                $shipped[$lineId] = round(($shipped[$lineId] ?? 0) + (float) $dispatchLine->quantity, 3);
+            }
+
+            $now = now();
+            foreach ($order->lines as $orderLine) {
+                $quantity = round((float) ($shipped[$orderLine->id] ?? 0), 3);
+                $net = round($quantity * (float) $orderLine->unit_price, 2);
+                $gstRate = (float) $orderLine->gst_rate;
+                $gst = round($net * $gstRate / 100, 2);
+                $values = [
+                    'product_id' => $orderLine->product_id,
+                    'description' => $orderLine->product?->name ?? 'Sales item',
+                    'quantity' => $quantity,
+                    'unit_price' => $orderLine->unit_price,
+                    'net_amount' => $net,
+                    'gst_rate' => $gstRate,
+                    'gst_amount' => $gst,
+                    'total_amount' => round($net + $gst, 2),
+                    'updated_at' => $now,
+                ];
+                $invoiceLine = DB::table('customer_invoice_lines')
+                    ->where('customer_invoice_id', $invoice->id)
+                    ->where('sales_order_line_id', $orderLine->id)->first();
+                if ($invoiceLine) {
+                    DB::table('customer_invoice_lines')->where('id', $invoiceLine->id)->update($values);
+                } else {
+                    $values['customer_invoice_id'] = $invoice->id;
+                    $values['sales_order_line_id'] = $orderLine->id;
+                    $values['created_at'] = $now;
+                    DB::table('customer_invoice_lines')->insert($values);
+                }
+            }
+
+            $totals = DB::table('customer_invoice_lines')->where('customer_invoice_id', $invoice->id)
+                ->selectRaw('COALESCE(SUM(net_amount), 0) AS net_amount')
+                ->selectRaw('COALESCE(SUM(gst_amount), 0) AS gst_amount')
+                ->selectRaw('COALESCE(SUM(total_amount), 0) AS total_amount')
+                ->first();
+            $invoice->update([
+                'net_amount' => round((float) $totals->net_amount, 2),
+                'gst_amount' => round((float) $totals->gst_amount, 2),
+                'amount' => round((float) $totals->total_amount, 2),
+            ]);
+
+            return;
+        }
+
+        if (DB::table('customer_debit_notes')->where('sales_dispatch_id', $manifest->id)->exists()) {
+            return;
+        }
+        abort_unless($invoice->currency === 'PGK', 422, 'Automatic dispatch debit notes currently support PGK invoices only.');
+
+        $net = 0.0;
+        $gst = 0.0;
+        foreach ($manifest->lines as $dispatchLine) {
+            $orderLine = $order->lines->firstWhere('id', (int) $dispatchLine->sales_order_line_id);
+            abort_unless($orderLine, 409, 'A dispatched line no longer belongs to its sales order.');
+            $lineNet = round((float) $dispatchLine->quantity * (float) $orderLine->unit_price, 2);
+            $lineRate = (float) $orderLine->gst_rate;
+            abort_unless(abs($lineRate - (float) ($invoice->gst_rate ?? 0)) < 0.01, 422, 'The dispatch tax rate does not match its posted invoice; reconcile mixed tax rates before issuing a debit note.');
+            $net += $lineNet;
+            $gst += round($lineNet * $lineRate / 100, 2);
+        }
+        $net = round($net, 2);
+        $gst = round($gst, 2);
+        $gross = round($net + $gst, 2);
+        abort_if($gross <= 0, 422, 'A dispatch debit note must have a positive value.');
+
+        $now = now();
+        DB::table('customer_debit_notes')->insert([
+            'company_id' => $order->company_id,
+            'branch_id' => $order->branch_id,
+            'customer_id' => $order->customer_id,
+            'customer_invoice_id' => $invoice->id,
+            'sales_dispatch_id' => $manifest->id,
+            'debit_note_number' => 'DN-SHIP-' . $manifest->id,
+            'debit_note_date' => $now->toDateString(),
+            'description' => 'Additional dispatch ' . $manifest->dispatch_number . ' for sales order ' . $order->order_number,
+            'amount' => $gross,
+            'net_amount' => $net,
+            'gst_amount' => $gst,
+            'gst_rate' => (float) ($invoice->gst_rate ?? 0),
+            'gst_treatment' => $invoice->gst_treatment ?? 'out_of_scope',
+            'currency' => 'PGK',
+            'status' => 'draft',
+            'created_by' => $userId,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
     }
 
     public function cancel(Request $request, int $dispatch)

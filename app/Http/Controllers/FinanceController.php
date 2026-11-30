@@ -227,6 +227,10 @@ class FinanceController extends Controller {
             abort_unless($doc->status==='draft',409,'Only draft customer invoices can be posted.');
             if ($doc->sales_order_id) {
                 $orderLines = DB::table('sales_order_lines')->where('sales_order_id', $doc->sales_order_id)->get();
+                $invoiceLines = DB::table('customer_invoice_lines')->where('customer_invoice_id', $doc->id)
+                    ->get()->keyBy('sales_order_line_id');
+                $hasDispatchedQuantity = false;
+
                 foreach ($orderLines as $orderLine) {
                     $dispatched = (float) DB::table('sales_dispatch_lines')
                         ->join('sales_dispatches', 'sales_dispatches.id', '=', 'sales_dispatch_lines.sales_dispatch_id')
@@ -234,11 +238,21 @@ class FinanceController extends Controller {
                         ->whereIn('sales_dispatches.status', ['dispatched', 'delivered'])
                         ->where('sales_dispatch_lines.sales_order_line_id', $orderLine->id)
                         ->sum('sales_dispatch_lines.quantity');
-                    if ($dispatched + 0.0005 < (float) $orderLine->quantity) {
+                    $billedLine = $invoiceLines->get($orderLine->id);
+                    $billed = (float) ($billedLine->quantity ?? 0);
+                    $hasDispatchedQuantity = $hasDispatchedQuantity || $dispatched > 0.0005;
+
+                    if (abs($dispatched - $billed) > 0.0005) {
                         throw ValidationException::withMessages([
-                            'invoice' => 'This sales-order invoice cannot be posted until every order line has been dispatched in full.',
+                            'invoice' => 'Invoice quantities must match cumulative dispatched quantities. Dispatch the goods or reconcile the invoice quantities before posting.',
                         ]);
                     }
+                }
+
+                if (! $hasDispatchedQuantity) {
+                    throw ValidationException::withMessages([
+                        'invoice' => 'A sales-order invoice can only be posted after at least one quantity has been dispatched.',
+                    ]);
                 }
             }
             abort_if((int)$doc->created_by===(int)$request->user()->id,403,'The invoice creator cannot post their own invoice.');

@@ -159,7 +159,12 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.dispatches.dispatch', $dispatch->id))->assertRedirect()->assertSessionHasNoErrors();
         $invoiceId = $order->refresh()->customer_invoice_id;
         $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
-            ->post(route('finance.invoices.post', $invoiceId))->assertSessionHasErrors('invoice');
+            ->post(route('finance.invoices.post', $invoiceId))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_invoices', ['id' => $invoiceId, 'status' => 'posted', 'amount' => '12.50']);
+        $this->assertDatabaseHas('customer_invoice_lines', [
+            'customer_invoice_id' => $invoiceId, 'sales_order_line_id' => $line->id,
+            'quantity' => '1.250', 'net_amount' => '12.50',
+        ]);
         $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
             ->post(route('sales.dispatches.pod', $dispatch->id), [
                 'received_by' => 'Site Receiver', 'pod_reference' => 'SIGNED-DN-001',
@@ -183,6 +188,77 @@ final class SalesOrderWorkflowTest extends TestCase
             ])->assertSessionHasErrors('lines');
 
         self::assertSame(2, \App\Models\SalesDispatch::where('sales_order_id', $order->id)->count());
+    }
+
+    public function test_later_partial_delivery_creates_a_dispatch_linked_debit_note_after_invoice_posting(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller, $poster] = $this->fixture();
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 10, 3, $creator->id, 'partial_invoice_opening');
+
+        $this->actingAs($creator)->withSession($this->sessionData($company, $creator))
+            ->post(route('sales.orders.store'), [
+                'warehouse_id' => $warehouse->id, 'customer_id' => $customer->id,
+                'order_number' => 'SO-PARTIAL-BILL-001', 'order_date' => '2026-12-01',
+                'gst_treatment' => 'out_of_scope',
+                'lines' => [['product_id' => $product->id, 'quantity' => 10, 'unit_price' => 10]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $order = SalesOrder::where('order_number', 'SO-PARTIAL-BILL-001')->firstOrFail();
+        $this->actingAs($approver)->withSession($this->sessionData($company, $approver))
+            ->post(route('sales.orders.approve', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.orders.fulfill', $order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-PARTIAL-001',
+                'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 4]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $first = \App\Models\SalesDispatch::where('dispatch_number', 'DN-PARTIAL-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.scan', $first->id), ['scan_code' => $product->sku, 'quantity' => 4])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $first->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $invoiceId = $order->refresh()->customer_invoice_id;
+        $this->assertDatabaseHas('customer_invoice_lines', [
+            'customer_invoice_id' => $invoiceId, 'sales_order_line_id' => $line->id,
+            'quantity' => '4.000', 'net_amount' => '40.00', 'total_amount' => '40.00',
+        ]);
+        $this->assertDatabaseHas('customer_invoices', ['id' => $invoiceId, 'status' => 'draft', 'amount' => '40.00']);
+
+        $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
+            ->post(route('finance.invoices.post', $invoiceId))->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.store', $order->id), [
+                'dispatch_number' => 'DN-PARTIAL-002',
+                'lines' => [['sales_order_line_id' => $line->id, 'quantity' => 6]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $second = \App\Models\SalesDispatch::where('dispatch_number', 'DN-PARTIAL-002')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.scan', $second->id), ['scan_code' => $product->sku, 'quantity' => 6])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($this->sessionData($company, $fulfiller))
+            ->post(route('sales.dispatches.dispatch', $second->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $debitNote = DB::table('customer_debit_notes')->where('sales_dispatch_id', $second->id)->first();
+        self::assertNotNull($debitNote);
+        self::assertSame(60.0, (float) $debitNote->amount);
+        self::assertSame(60.0, (float) $debitNote->net_amount);
+        self::assertSame(0.0, (float) $debitNote->gst_amount);
+        self::assertSame('draft', $debitNote->status);
+        $this->assertDatabaseHas('customer_invoices', ['id' => $invoiceId, 'status' => 'posted', 'amount' => '40.00']);
+
+        $this->actingAs($poster)->withSession($this->sessionData($company, $poster))
+            ->post(route('finance.debit-notes.post', $debitNote->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('customer_debit_notes', ['id' => $debitNote->id, 'status' => 'posted']);
+        $this->assertDatabaseHas('journal_lines', [
+            'account_id' => DB::table('customer_invoices')->where('id', $invoiceId)->value('revenue_account_id'),
+            'debit' => '0.00', 'credit' => '60.00',
+        ]);
     }
 
     public function test_configured_warehouse_bins_require_a_matching_bin_barcode_and_available_bin_stock(): void
