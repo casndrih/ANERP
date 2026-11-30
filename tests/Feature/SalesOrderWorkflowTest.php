@@ -570,7 +570,6 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.dispatches.variances.approve',$approvedVariance->id), ['review_notes'=>'Verified missing stock; adjust warehouse inventory.'])
             ->assertRedirect()->assertSessionHasNoErrors();
 
-        $line->refresh();
         $this->assertSame(3.0,(float) DB::table('sales_dispatch_lines')->where('id',$line->id)->value('quantity'));
         $this->assertSame(8.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
         $this->assertDatabaseHas('stock_bin_movements',[
