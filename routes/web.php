@@ -12,6 +12,7 @@ use App\Http\Controllers\SalesDispatchController;
 use App\Http\Controllers\SalesDeliveryRunController;
 use App\Http\Controllers\CustomerSalesReturnController;
 use App\Http\Controllers\PosSessionController;
+use App\Http\Controllers\PosEftposSettlementController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\GstSummaryController;
 use App\Http\Controllers\GstReturnController;
@@ -195,6 +196,9 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/pos/sessions', [PosSessionController::class, 'open'])->name('sales.pos.open');
     Route::post('/sales/pos/sessions/{session}/sales', [PosSessionController::class, 'sale'])->name('sales.pos.sale');
     Route::post('/sales/pos/sessions/{session}/close', [PosSessionController::class, 'close'])->name('sales.pos.close');
+    Route::post('/sales/pos/eftpos-settlements', [PosEftposSettlementController::class, 'store'])->name('sales.pos.eftpos-settlements.store');
+    Route::post('/sales/pos/eftpos-settlements/{settlement}/post', [PosEftposSettlementController::class, 'post'])->name('sales.pos.eftpos-settlements.post');
+    Route::post('/sales/pos/eftpos-settlements/{settlement}/cancel', [PosEftposSettlementController::class, 'cancel'])->name('sales.pos.eftpos-settlements.cancel');
     Route::post('/sales/pos/sessions/{session}/refunds', [PosRefundController::class, 'storeRefund'])->name('sales.pos.refunds.store');
     Route::post('/sales/pos/refunds/{refund}/post', [PosRefundController::class, 'postRefund'])->name('sales.pos.refunds.post');
     Route::post('/sales/pos/refunds/{refund}/cancel', [PosRefundController::class, 'cancelRefund'])->name('sales.pos.refunds.cancel');

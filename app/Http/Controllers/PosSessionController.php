@@ -78,6 +78,33 @@ class PosSessionController extends Controller
                 'customer_invoices.invoice_number', 'creators.name as creator_name')
             ->orderByDesc('pos_voids.created_at')->limit(50)->get();
 
+        $eftposTransactions = DB::table('pos_transactions')
+            ->join('pos_sessions', 'pos_sessions.id', '=', 'pos_transactions.pos_session_id')
+            ->join('customer_invoices', 'customer_invoices.id', '=', 'pos_transactions.customer_invoice_id')
+            ->join('customers', 'customers.id', '=', 'pos_transactions.customer_id')
+            ->where('pos_transactions.company_id', $companyId)->where('pos_transactions.payment_method', 'eftpos')
+            ->where('pos_transactions.status', 'posted')
+            ->when($branchId, fn ($q) => $q->where('pos_transactions.branch_id', $branchId))
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')->from('pos_eftpos_settlement_lines as settlement_lines')
+                    ->join('pos_eftpos_settlements as settlements', 'settlements.id', '=', 'settlement_lines.pos_eftpos_settlement_id')
+                    ->whereColumn('settlement_lines.pos_transaction_id', 'pos_transactions.id')
+                    ->whereIn('settlements.status', ['draft', 'posted']);
+            })
+            ->select('pos_transactions.*', 'pos_sessions.session_number', 'customer_invoices.invoice_number',
+                'customers.name as customer_name')
+            ->orderBy('pos_transactions.created_at')->limit(200)->get();
+
+        $eftposSettlements = DB::table('pos_eftpos_settlements as settlements')
+            ->join('bank_accounts', 'bank_accounts.id', '=', 'settlements.destination_bank_account_id')
+            ->join('users as creators', 'creators.id', '=', 'settlements.created_by')
+            ->leftJoin('users as posters', 'posters.id', '=', 'settlements.posted_by')
+            ->where('settlements.company_id', $companyId)
+            ->when($branchId, fn ($q) => $q->where('settlements.branch_id', $branchId))
+            ->select('settlements.*', 'bank_accounts.name as destination_bank_name',
+                'creators.name as creator_name', 'posters.name as poster_name')
+            ->orderByDesc('settlements.settlement_date')->orderByDesc('settlements.id')->limit(40)->get();
+
         return view('sales.pos.index', [
             'sessions' => $sessions,
             'openSessions' => $openSessions,
@@ -89,7 +116,13 @@ class PosSessionController extends Controller
             'warehouses' => Warehouse::where('company_id', $companyId)->where('is_active', true)
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->orderBy('name')->get(),
             'bankAccounts' => BankAccount::where('company_id', $companyId)->where('is_active', true)
+                ->where('code', 'not like', 'EFTPOS-CLEAR-%')
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->orderBy('name')->get(),
+            'settlementBankAccounts' => BankAccount::where('company_id', $companyId)->where('is_active', true)
+                ->where('code', 'not like', 'EFTPOS-CLEAR-%')
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))->orderBy('name')->get(),
+            'eftposTransactions' => $eftposTransactions,
+            'eftposSettlements' => $eftposSettlements,
             'invoices' => CustomerInvoice::with('customer')->where('company_id', $companyId)
                 ->where('status', 'posted')->where('currency', 'PGK')
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
@@ -151,9 +184,20 @@ class PosSessionController extends Controller
         $data = $request->validate([
             'invoice_id' => ['required', 'integer', Rule::exists('customer_invoices', 'id')->where(fn ($q) => $q->where('company_id', $companyId)->where('status', 'posted'))],
             'transaction_number' => ['required', 'string', 'max:80', Rule::unique('pos_transactions')->where(fn ($q) => $q->where('company_id', $companyId))],
-            'cash_tendered' => ['required', 'numeric', 'gt:0'],
+            'payment_method' => ['nullable', Rule::in(['cash', 'eftpos'])],
+            'cash_tendered' => ['nullable', 'numeric', 'gt:0'],
             'reference' => ['nullable', 'string', 'max:120'],
+            'eftpos_provider' => ['nullable', 'string', 'max:80'],
+            'eftpos_terminal_id' => ['nullable', 'string', 'max:80'],
+            'eftpos_authorization_code' => ['nullable', 'string', 'max:120'],
         ]);
+        $data['payment_method'] = $data['payment_method'] ?? 'cash';
+        if ($data['payment_method'] === 'cash' && (!isset($data['cash_tendered']) || (float) $data['cash_tendered'] <= 0)) {
+            throw ValidationException::withMessages(['cash_tendered' => 'Enter the cash amount received.']);
+        }
+        if ($data['payment_method'] === 'eftpos' && (blank($data['eftpos_provider'] ?? null) || blank($data['eftpos_authorization_code'] ?? null))) {
+            throw ValidationException::withMessages(['eftpos_authorization_code' => 'Enter the EFTPOS provider and terminal authorization code.']);
+        }
 
         DB::transaction(function () use ($data, $session, $companyId, $branchId, $request) {
             $till = DB::table('pos_sessions')->where('company_id', $companyId)
@@ -166,7 +210,7 @@ class PosSessionController extends Controller
                 ->lockForUpdate()->findOrFail($data['invoice_id']);
             abort_unless((int) ($invoice->branch_id ?? 0) === (int) $till->branch_id, 409, 'Invoice and till must belong to the same branch.');
             if (DB::table('pos_transactions')->where('company_id', $companyId)->where('customer_invoice_id', $invoice->id)->where('status', 'posted')->lockForUpdate()->exists()) {
-                throw ValidationException::withMessages(['invoice_id' => 'This invoice already has an active POS cash transaction.']);
+                throw ValidationException::withMessages(['invoice_id' => 'This invoice already has an active POS transaction.']);
             }
             $allocated = (float) DB::table('customer_receipt_allocations')
                 ->join('customer_receipts', 'customer_receipts.id', '=', 'customer_receipt_allocations.customer_receipt_id')
@@ -178,13 +222,16 @@ class PosSessionController extends Controller
                 ->where('customer_invoice_id', $invoice->id)->whereIn('status', ['draft', 'posted'])->sum('amount');
             $outstanding = round((float) $invoice->amount - $allocated - $credits, 2);
             if ($outstanding <= 0.009) throw ValidationException::withMessages(['invoice_id' => 'This invoice is already fully settled or credited.']);
-            $tendered = round((float) $data['cash_tendered'], 2);
-            if ($tendered + 0.009 < $outstanding) {
+            $paymentMethod = $data['payment_method'];
+            $tendered = $paymentMethod === 'cash' ? round((float) $data['cash_tendered'], 2) : $outstanding;
+            if ($paymentMethod === 'cash' && $tendered + 0.009 < $outstanding) {
                 throw ValidationException::withMessages(['cash_tendered' => 'Cash tendered is less than the outstanding invoice amount of K'.number_format($outstanding, 2).'.']);
             }
-            $change = round($tendered - $outstanding, 2);
-            $bank = BankAccount::where('company_id', $companyId)->where('is_active', true)
-                ->where('branch_id', $till->branch_id)->lockForUpdate()->findOrFail($till->cash_bank_account_id);
+            $change = $paymentMethod === 'cash' ? round($tendered - $outstanding, 2) : 0.0;
+            $bank = $paymentMethod === 'cash'
+                ? BankAccount::where('company_id', $companyId)->where('is_active', true)
+                    ->where('branch_id', $till->branch_id)->lockForUpdate()->findOrFail($till->cash_bank_account_id)
+                : $this->eftposClearingBankAccount($companyId, (int) $till->branch_id);
             abort_unless($bank->currency === 'PGK', 422, 'POS till account must use PGK.');
             $bankLedger = Account::where('company_id', $companyId)->whereKey($bank->account_id)->firstOrFail();
             $ar = Account::where('company_id', $companyId)->where('account_code', '1100')->firstOrFail();
@@ -197,7 +244,7 @@ class PosSessionController extends Controller
                 'customer_id' => $invoice->customer_id, 'bank_account_id' => $bank->id,
                 'receipt_number' => $receiptNumber, 'receipt_date' => now()->toDateString(),
                 'reference' => $data['reference'] ?? $data['transaction_number'],
-                'description' => 'POS cash sale '.$data['transaction_number'],
+                'description' => 'POS '.$paymentMethod.' sale '.$data['transaction_number'],
                 'amount' => $outstanding, 'currency' => 'PGK', 'status' => 'posted',
                 'created_by' => $request->user()->id, 'posted_by' => $request->user()->id, 'posted_at' => now(),
             ]);
@@ -209,32 +256,39 @@ class PosSessionController extends Controller
             $journal = JournalEntry::create([
                 'company_id' => $companyId, 'branch_id' => $till->branch_id,
                 'journal_number' => 'POS-JV-'.now()->format('YmdHis').'-'.Str::upper(Str::random(4)),
-                'journal_date' => now()->toDateString(), 'source' => 'pos_cash_sale', 'status' => 'posted',
-                'description' => 'POS receipt '.$receiptNumber, 'created_by' => $request->user()->id,
+                'journal_date' => now()->toDateString(), 'source' => $paymentMethod === 'cash' ? 'pos_cash_sale' : 'pos_eftpos_sale', 'status' => 'posted',
+                'description' => 'POS '.$paymentMethod.' receipt '.$receiptNumber, 'created_by' => $request->user()->id,
                 'posted_by' => $request->user()->id, 'posted_at' => now(),
             ]);
-            JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $bankLedger->id, 'description' => 'POS cash received', 'debit' => $outstanding, 'credit' => 0]);
+            JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $bankLedger->id, 'description' => 'POS '.$paymentMethod.' receipt', 'debit' => $outstanding, 'credit' => 0]);
             JournalLine::create(['journal_entry_id' => $journal->id, 'account_id' => $ar->id, 'description' => 'Settle customer invoice '.$invoice->invoice_number, 'debit' => 0, 'credit' => $outstanding]);
             $receipt->update(['journal_entry_id' => $journal->id]);
-            BankTransaction::create([
-                'company_id' => $companyId, 'branch_id' => $till->branch_id, 'bank_account_id' => $bank->id,
-                'journal_entry_id' => $journal->id, 'transaction_date' => now()->toDateString(),
-                'reference' => $data['reference'] ?? $data['transaction_number'],
-                'description' => 'POS cash sale '.$data['transaction_number'],
-                'direction' => 'in', 'amount' => $outstanding, 'is_reconciled' => false,
-                'created_by' => $request->user()->id,
-            ]);
+            if ($paymentMethod === 'cash') {
+                BankTransaction::create([
+                    'company_id' => $companyId, 'branch_id' => $till->branch_id, 'bank_account_id' => $bank->id,
+                    'journal_entry_id' => $journal->id, 'transaction_date' => now()->toDateString(),
+                    'reference' => $data['reference'] ?? $data['transaction_number'],
+                    'description' => 'POS cash sale '.$data['transaction_number'],
+                    'direction' => 'in', 'amount' => $outstanding, 'is_reconciled' => false,
+                    'created_by' => $request->user()->id,
+                ]);
+            }
 
             DB::table('pos_transactions')->insert([
                 'company_id' => $companyId, 'branch_id' => $till->branch_id,
                 'pos_session_id' => $till->id, 'customer_invoice_id' => $invoice->id,
                 'customer_id' => $invoice->customer_id, 'customer_receipt_id' => $receipt->id,
                 'transaction_number' => $data['transaction_number'], 'amount' => $outstanding,
-                'cash_tendered' => $tendered, 'change_amount' => $change,
-                'payment_method' => 'cash', 'reference' => $data['reference'] ?? null,
+                'cash_tendered' => $paymentMethod === 'cash' ? $tendered : 0,
+                'change_amount' => $change, 'payment_method' => $paymentMethod,
+                'reference' => $data['reference'] ?? ($data['eftpos_authorization_code'] ?? null),
+                'eftpos_provider' => $paymentMethod === 'eftpos' ? $data['eftpos_provider'] : null,
+                'eftpos_terminal_id' => $paymentMethod === 'eftpos' ? ($data['eftpos_terminal_id'] ?? null) : null,
+                'eftpos_authorization_code' => $paymentMethod === 'eftpos' ? $data['eftpos_authorization_code'] : null,
                 'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now(),
             ]);
-            $cashSales = (float) DB::table('pos_transactions')->where('pos_session_id', $till->id)->sum('amount');
+            $cashSales = (float) DB::table('pos_transactions')->where('pos_session_id', $till->id)
+                ->where('payment_method', 'cash')->sum('amount');
             $cashRefunds = (float) DB::table('pos_refunds')->where('pos_session_id', $till->id)->where('status', 'posted')->sum('amount');
             $cashVoids = (float) DB::table('pos_voids')->where('pos_session_id', $till->id)->where('status', 'posted')->sum('amount');
             DB::table('pos_sessions')->where('id', $till->id)->update([
@@ -243,7 +297,32 @@ class PosSessionController extends Controller
             ]);
         });
 
-        return back()->with('status', 'POS cash sale recorded, customer invoice settled and bank receipt posted. Change is calculated automatically.');
+        return back()->with('status', $data['payment_method'] === 'cash'
+            ? 'POS cash sale recorded, customer invoice settled and bank receipt posted. Change is calculated automatically.'
+            : 'EFTPOS payment recorded against the customer invoice. The amount is held in EFTPOS clearing until its provider settlement batch is reconciled.');
+    }
+
+    private function eftposClearingBankAccount(int $companyId, int $branchId): BankAccount
+    {
+        $clearing = Account::firstOrCreate(
+            ['company_id' => $companyId, 'account_code' => '1160'],
+            ['name' => 'EFTPOS Clearing', 'account_type' => 'asset', 'normal_balance' => 'debit',
+                'is_control_account' => true, 'is_active' => true]
+        );
+        abort_unless($clearing->account_type === 'asset' && $clearing->normal_balance === 'debit' && $clearing->is_active,
+            422, 'EFTPOS clearing account 1160 must be an active debit-normal asset.');
+
+        $code = 'EFTPOS-CLEAR-'.$branchId;
+        $account = BankAccount::firstOrCreate(
+            ['company_id' => $companyId, 'code' => $code],
+            ['branch_id' => $branchId, 'account_id' => $clearing->id,
+                'name' => 'EFTPOS Clearing · Branch '.$branchId, 'currency' => 'PGK', 'is_active' => true]
+        );
+        abort_unless((int) $account->branch_id === $branchId && (int) $account->account_id === (int) $clearing->id
+            && $account->currency === 'PGK' && $account->is_active, 409,
+            'The branch EFTPOS clearing bank-account mapping is inconsistent. Ask Finance to review it.');
+
+        return $account;
     }
 
     public function close(Request $request, int $session)
@@ -258,7 +337,8 @@ class PosSessionController extends Controller
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
                 ->lockForUpdate()->find($session);
             abort_unless($till && $till->status === 'open', 409, 'Only open till sessions can be closed.');
-            $cashSales = (float) DB::table('pos_transactions')->where('pos_session_id', $till->id)->sum('amount');
+            $cashSales = (float) DB::table('pos_transactions')->where('pos_session_id', $till->id)
+                ->where('payment_method', 'cash')->sum('amount');
             $cashRefunds = (float) DB::table('pos_refunds')->where('pos_session_id', $till->id)->where('status', 'posted')->sum('amount');
             $cashVoids = (float) DB::table('pos_voids')->where('pos_session_id', $till->id)->where('status', 'posted')->sum('amount');
             $expected = round((float) $till->opening_float + $cashSales - $cashRefunds - $cashVoids, 2);

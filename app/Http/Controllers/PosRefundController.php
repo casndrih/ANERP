@@ -40,7 +40,7 @@ class PosRefundController extends Controller
 
             $transaction = DB::table('pos_transactions')->where('company_id', $companyId)
                 ->where('branch_id', $till->branch_id)->lockForUpdate()->find($data['original_pos_transaction_id']);
-            abort_unless($transaction && $transaction->status === 'posted', 409, 'Refund must reference a posted POS cash sale.');
+            abort_unless($transaction && $transaction->status === 'posted' && $transaction->payment_method === 'cash', 409, 'Cash refunds must reference a posted POS cash sale. EFTPOS reversals must be handled through the EFTPOS terminal.');
 
             $note = CustomerCreditNote::where('company_id', $companyId)->lockForUpdate()->findOrFail($data['customer_credit_note_id']);
             abort_unless($note->status === 'posted' && $note->source_sales_return_id, 409, 'Cash refunds require a posted item-level sales-return credit note.');
@@ -183,7 +183,7 @@ class PosRefundController extends Controller
 
             $transaction = DB::table('pos_transactions')->where('company_id', $companyId)
                 ->where('branch_id', $till->branch_id)->lockForUpdate()->find($data['pos_transaction_id']);
-            abort_unless($transaction && $transaction->status === 'posted', 409, 'Only a posted POS cash transaction can be voided.');
+            abort_unless($transaction && $transaction->status === 'posted' && $transaction->payment_method === 'cash', 409, 'Only a posted cash POS transaction can use the till cash-void workflow.');
 
             $receipt = CustomerReceipt::where('company_id', $companyId)->lockForUpdate()->findOrFail($transaction->customer_receipt_id);
             abort_unless($receipt->status === 'posted' && round((float) $receipt->amount, 2) === round((float) $transaction->amount, 2), 409, 'The original POS receipt must still be posted and match the POS transaction amount.');
@@ -315,7 +315,8 @@ class PosRefundController extends Controller
     {
         $till = DB::table('pos_sessions')->lockForUpdate()->find($sessionId);
         if (!$till) return;
-        $sales = (float) DB::table('pos_transactions')->where('pos_session_id', $sessionId)->sum('amount');
+        $sales = (float) DB::table('pos_transactions')->where('pos_session_id', $sessionId)
+            ->where('payment_method', 'cash')->sum('amount');
         $refunds = (float) DB::table('pos_refunds')->where('pos_session_id', $sessionId)->where('status', 'posted')->sum('amount');
         $voids = (float) DB::table('pos_voids')->where('pos_session_id', $sessionId)->where('status', 'posted')->sum('amount');
         DB::table('pos_sessions')->where('id', $sessionId)->update([

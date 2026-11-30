@@ -89,6 +89,119 @@ final class PosSessionTest extends TestCase
         ]);
     }
 
+    public function test_pos_eftpos_sale_posts_to_clearing_and_provider_settlement_posts_net_bank_deposit_and_fees(): void
+    {
+        [$company, $branch, $warehouse, $cashDrawer, $customer, $cashier, $manager, $invoice] = $this->fixture();
+        $bankLedger = Account::create([
+            'company_id' => $company->id, 'account_code' => '1001', 'name' => 'Operating Bank',
+            'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true,
+        ]);
+        $settlementBank = BankAccount::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'account_id' => $bankLedger->id,
+            'code' => 'BANK-SETTLE', 'name' => 'Operating Bank', 'currency' => 'PGK', 'is_active' => true,
+        ]);
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $warehouse->id, 'cash_bank_account_id' => $cashDrawer->id,
+                'session_number' => 'TILL-EFTPOS-001', 'opening_float' => 50,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $session = DB::table('pos_sessions')->where('session_number', 'TILL-EFTPOS-001')->first();
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.sale', $session->id), [
+                'invoice_id' => $invoice->id, 'transaction_number' => 'POS-EFTPOS-001',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Example Acquirer',
+                'eftpos_terminal_id' => 'TERM-LAE-01', 'eftpos_authorization_code' => 'AUTH-001',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $transaction = DB::table('pos_transactions')->where('transaction_number', 'POS-EFTPOS-001')->first();
+        self::assertSame('eftpos', $transaction->payment_method);
+        self::assertSame(0.0, (float) $transaction->cash_tendered);
+        self::assertSame(0.0, (float) $transaction->change_amount);
+        $clearingBank = BankAccount::where('company_id', $company->id)->where('code', 'EFTPOS-CLEAR-'.$branch->id)->firstOrFail();
+        $clearing = Account::findOrFail($clearingBank->account_id);
+        self::assertSame('1160', $clearing->account_code);
+        $receipt = DB::table('customer_receipts')->where('id', $transaction->customer_receipt_id)->first();
+        self::assertSame($clearingBank->id, $receipt->bank_account_id);
+        $this->assertDatabaseMissing('bank_transactions', ['journal_entry_id' => $receipt->journal_entry_id]);
+        self::assertSame(50.0, (float) DB::table('pos_sessions')->where('id', $session->id)->value('expected_cash'));
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.store'), [
+                'destination_bank_account_id' => $settlementBank->id,
+                'settlement_reference' => 'BATCH-EFTPOS-001', 'settlement_date' => '2026-12-01',
+                'fee_amount' => 2, 'eftpos_transaction_ids' => [$transaction->id],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $settlement = DB::table('pos_eftpos_settlements')->where('settlement_reference', 'BATCH-EFTPOS-001')->first();
+        self::assertSame(110.0, (float) $settlement->gross_amount);
+        self::assertSame(2.0, (float) $settlement->fee_amount);
+        self::assertSame(108.0, (float) $settlement->net_amount);
+
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.post', $settlement->id))->assertForbidden();
+        $this->actingAs($manager)->withSession($this->sessionData($company, $manager))
+            ->post(route('sales.pos.eftpos-settlements.post', $settlement->id))->assertRedirect()->assertSessionHasNoErrors();
+
+        $posted = DB::table('pos_eftpos_settlements')->where('id', $settlement->id)->first();
+        self::assertSame('posted', $posted->status);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $bankLedger->id,
+            'debit' => '108.00', 'credit' => '0.00',
+        ]);
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $clearing->id,
+            'debit' => '0.00', 'credit' => '110.00',
+        ]);
+        $merchantFees = Account::where('company_id', $company->id)->where('account_code', '6450')->firstOrFail();
+        $this->assertDatabaseHas('journal_lines', [
+            'journal_entry_id' => $posted->journal_entry_id, 'account_id' => $merchantFees->id,
+            'debit' => '2.00', 'credit' => '0.00',
+        ]);
+        $this->assertDatabaseHas('bank_transactions', [
+            'bank_account_id' => $settlementBank->id, 'journal_entry_id' => $posted->journal_entry_id,
+            'direction' => 'in', 'amount' => '108.00',
+        ]);
+    }
+
+    public function test_eftpos_transaction_cannot_be_settled_twice_or_counted_as_cash(): void
+    {
+        [$company, $branch, $warehouse, $cashDrawer, $customer, $cashier, $manager, $invoice] = $this->fixture();
+        $bankLedger = Account::create([
+            'company_id' => $company->id, 'account_code' => '1001', 'name' => 'Operating Bank',
+            'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true,
+        ]);
+        $settlementBank = BankAccount::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'account_id' => $bankLedger->id,
+            'code' => 'BANK-SETTLE', 'name' => 'Operating Bank', 'currency' => 'PGK', 'is_active' => true,
+        ]);
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $warehouse->id, 'cash_bank_account_id' => $cashDrawer->id,
+                'session_number' => 'TILL-EFTPOS-002', 'opening_float' => 10,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $session = DB::table('pos_sessions')->where('session_number', 'TILL-EFTPOS-002')->first();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.sale', $session->id), [
+                'invoice_id' => $invoice->id, 'transaction_number' => 'POS-EFTPOS-002',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Example Acquirer',
+                'eftpos_authorization_code' => 'AUTH-002',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $transaction = DB::table('pos_transactions')->where('transaction_number', 'POS-EFTPOS-002')->first();
+        self::assertSame(10.0, (float) DB::table('pos_sessions')->where('id', $session->id)->value('expected_cash'));
+
+        $payload = [
+            'destination_bank_account_id' => $settlementBank->id,
+            'settlement_reference' => 'BATCH-EFTPOS-002', 'settlement_date' => '2026-12-01',
+            'fee_amount' => 0, 'eftpos_transaction_ids' => [$transaction->id],
+        ];
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.store'), $payload)->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.store'), array_merge($payload, ['settlement_reference' => 'BATCH-EFTPOS-DUPLICATE']))
+            ->assertSessionHasErrors('eftpos_transaction_ids');
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'POS Co', 'is_active' => true]);
