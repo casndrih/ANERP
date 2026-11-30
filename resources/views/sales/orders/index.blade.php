@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sales orders · ANERP</title><script src="https://cdn.tailwindcss.com"></script></head>
 <body class="min-h-screen bg-slate-100 p-4 text-slate-900 md:p-7"><main class="mx-auto max-w-7xl space-y-6">
-<header class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-sm text-slate-500">Sales · Order management</p><h1 class="text-2xl font-bold">Sales orders</h1><p class="text-sm text-slate-500">{{ $assignedBranchId ? 'Assigned branch' : 'Company-wide access' }} · PGK</p></div><div class="flex gap-2"><a href="{{ route('finance.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Finance</a><a href="{{ route('finance.customer-credit.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Customer credit</a><a href="{{ route('sales.returns.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Sales returns</a><a href="{{ route('sales.pos.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">POS tills</a><a href="{{ route('dashboard') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Dashboard</a></div></header>
+<header class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-sm text-slate-500">Sales · Order management</p><h1 class="text-2xl font-bold">Sales orders</h1><p class="text-sm text-slate-500">{{ $assignedBranchId ? 'Assigned branch' : 'Company-wide access' }} · PGK</p></div><div class="flex gap-2"><a href="{{ route('sales.orders.backorders.export') }}" class="rounded-full bg-blue-600 px-4 py-2 text-white shadow-sm">Export backorders CSV</a><a href="{{ route('finance.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Finance</a><a href="{{ route('finance.customer-credit.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Customer credit</a><a href="{{ route('sales.returns.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Sales returns</a><a href="{{ route('sales.pos.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">POS tills</a><a href="{{ route('dashboard') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Dashboard</a></div></header>
 @if(session('status'))<p class="rounded-xl bg-blue-50 p-3 text-sm text-blue-800">{{ session('status') }}</p>@endif
 @if($errors->any())<p class="rounded-xl bg-red-50 p-3 text-sm text-red-700">{{ $errors->first() }}</p>@endif
 <section class="rounded-2xl bg-white p-5 shadow-sm"><div class="mb-4"><h2 class="font-semibold">Create sales order draft</h2><p class="text-sm text-slate-500">Enter prices exclusive of GST. Stock is reserved at approval and issued only at fulfilment.</p></div>
@@ -129,7 +129,17 @@
 </div>
 @endif
 @if($order->invoice)<div class="mt-2 rounded-lg bg-slate-50 p-2 text-xs"><div>Invoice {{ $order->invoice->invoice_number }} · {{ $order->invoice->status }}</div>@if($order->invoice->status==='draft')<form method="POST" action="{{ route('finance.invoices.post',$order->invoice->id) }}" class="mt-2">@csrf<button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Post invoice</button></form>@endif</div>@endif
-<div class="mt-2 space-y-1">@foreach($order->lines as $line)<div class="text-xs text-slate-500">{{ $line->product?->name }} · {{ number_format((float)$line->quantity,3) }} × K{{ number_format((float)$line->unit_price,2) }}</div>@endforeach</div></td></tr>
+<div class="mt-2 space-y-1">@foreach($order->lines as $line)
+@php
+$shippedQuantity = (float) $order->dispatches->whereIn('status', ['dispatched','delivered'])->sum(fn ($manifest) => $manifest->lines->where('sales_order_line_id', $line->id)->sum('quantity'));
+$preparedQuantity = (float) $order->dispatches->where('status', 'prepared')->sum(fn ($manifest) => $manifest->lines->where('sales_order_line_id', $line->id)->sum('quantity'));
+$backorderQuantity = max(0, round((float) $line->quantity - $shippedQuantity - $preparedQuantity, 3));
+@endphp
+<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+<span>{{ $line->product?->name }} · ordered {{ number_format((float)$line->quantity,3) }} × K{{ number_format((float)$line->unit_price,2) }}</span>
+<span class="tabular-nums">Dispatched {{ number_format($shippedQuantity,3) }} · Preparing {{ number_format($preparedQuantity,3) }} · Backorder {{ number_format($backorderQuantity,3) }}</span>
+</div>
+@endforeach</div></td></tr>
 @empty<tr><td colspan="5" class="p-8 text-center text-slate-500">No sales orders yet.</td></tr>@endforelse
 </tbody></table></div><div class="p-4">{{ $orders->links() }}</div></section>
 </main></body></html>

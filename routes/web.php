@@ -206,6 +206,7 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/sales/returns/{salesReturn}/post', [CustomerSalesReturnController::class, 'post'])->name('sales.returns.post');
     Route::post('/sales/returns/{salesReturn}/cancel', [CustomerSalesReturnController::class, 'cancel'])->name('sales.returns.cancel');
     Route::get('/sales/orders', [SalesOrderController::class, 'index'])->name('sales.orders.index');
+    Route::get('/sales/orders/backorders.csv', [SalesOrderController::class, 'exportBackorders'])->name('sales.orders.backorders.export');
     Route::get('/sales/price-lists', [CustomerPriceListController::class, 'index'])->name('sales.price-lists.index');
     Route::post('/sales/price-lists', [CustomerPriceListController::class, 'store'])->name('sales.price-lists.store');
     Route::post('/sales/price-lists/items', [CustomerPriceListController::class, 'setItem'])->name('sales.price-lists.items');

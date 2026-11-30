@@ -40,6 +40,73 @@ class SalesOrderController extends Controller
         ]);
     }
 
+    public function exportBackorders(Request $request)
+    {
+        CompanyAuthorizer::requirePermission($request, 'sales.view');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+
+        $dispatched = DB::table('sales_dispatch_lines as lines')
+            ->join('sales_dispatches as dispatches', 'dispatches.id', '=', 'lines.sales_dispatch_id')
+            ->whereIn('dispatches.status', ['dispatched', 'delivered'])
+            ->select('lines.sales_order_line_id')
+            ->selectRaw('SUM(lines.quantity) AS dispatched_quantity')
+            ->groupBy('lines.sales_order_line_id');
+        $prepared = DB::table('sales_dispatch_lines as lines')
+            ->join('sales_dispatches as dispatches', 'dispatches.id', '=', 'lines.sales_dispatch_id')
+            ->where('dispatches.status', 'prepared')
+            ->select('lines.sales_order_line_id')
+            ->selectRaw('SUM(lines.quantity) AS prepared_quantity')
+            ->groupBy('lines.sales_order_line_id');
+
+        $rows = DB::table('sales_order_lines as lines')
+            ->join('sales_orders as orders', 'orders.id', '=', 'lines.sales_order_id')
+            ->join('customers', 'customers.id', '=', 'orders.customer_id')
+            ->join('products', 'products.id', '=', 'lines.product_id')
+            ->leftJoinSub($dispatched, 'shipped', 'shipped.sales_order_line_id', '=', 'lines.id')
+            ->leftJoinSub($prepared, 'picking', 'picking.sales_order_line_id', '=', 'lines.id')
+            ->leftJoin('customer_invoices as invoices', 'invoices.id', '=', 'orders.customer_invoice_id')
+            ->where('orders.company_id', $companyId)->where('orders.status', 'fulfilled')
+            ->when($branchId, fn ($query) => $query->where('orders.branch_id', $branchId))
+            ->select([
+                'orders.order_number', 'orders.order_date', 'orders.due_date',
+                'customers.code as customer_code', 'customers.name as customer_name',
+                'products.sku', 'products.name as product_name',
+                'lines.quantity as ordered_quantity', 'lines.unit_price',
+                'invoices.invoice_number', 'invoices.status as invoice_status',
+            ])
+            ->selectRaw('COALESCE(shipped.dispatched_quantity, 0) AS dispatched_quantity')
+            ->selectRaw('COALESCE(picking.prepared_quantity, 0) AS prepared_quantity')
+            ->selectRaw('GREATEST(lines.quantity - COALESCE(shipped.dispatched_quantity, 0) - COALESCE(picking.prepared_quantity, 0), 0) AS backorder_quantity')
+            ->havingRaw('backorder_quantity > 0.0005')
+            ->orderBy('orders.order_date')->orderBy('orders.order_number')->orderBy('products.name')->get();
+
+        return response()->streamDownload(function () use ($rows) {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, [
+                'Sales order', 'Order date', 'Due date', 'Customer code', 'Customer',
+                'SKU', 'Product', 'Ordered quantity', 'Dispatched quantity',
+                'Prepared quantity', 'Backordered quantity', 'Unit price (PGK)',
+                'Invoice number', 'Invoice status',
+            ]);
+            foreach ($rows as $row) {
+                fputcsv($output, [
+                    $row->order_number, $row->order_date, $row->due_date,
+                    $row->customer_code, $row->customer_name, $row->sku, $row->product_name,
+                    number_format((float) $row->ordered_quantity, 3, '.', ''),
+                    number_format((float) $row->dispatched_quantity, 3, '.', ''),
+                    number_format((float) $row->prepared_quantity, 3, '.', ''),
+                    number_format((float) $row->backorder_quantity, 3, '.', ''),
+                    number_format((float) $row->unit_price, 2, '.', ''),
+                    $row->invoice_number, $row->invoice_status,
+                ]);
+            }
+            fclose($output);
+        }, 'sales-backorders-' . now()->format('Ymd-His') . '.csv', [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
     public function store(Request $request)
     {
         CompanyAuthorizer::requirePermission($request, 'sales.create');
