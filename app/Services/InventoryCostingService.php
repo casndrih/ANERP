@@ -425,7 +425,8 @@ class InventoryCostingService
             $sourceMovement = StockMovement::where('company_id', $movement->company_id)
                 ->where('product_id', $movement->product_id)->findOrFail($sourceMovementId);
             $sourceLayer = DB::table('inventory_cost_layers')->where('company_id', $movement->company_id)
-                ->where('product_id', $movement->product_id)->findOrFail($sourceLayerId);
+                ->where('product_id', $movement->product_id)->where('id', $sourceLayerId)->first();
+            abort_unless($sourceLayer, 404, 'The source FIFO cost layer no longer exists.');
             abort_unless(abs((float) $sourceLayer->unit_cost - $unitCost) < 0.0001, 409,
                 'The source FIFO layer cost changed after the return was reserved.');
 
