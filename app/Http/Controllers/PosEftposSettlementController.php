@@ -41,6 +41,10 @@ class PosEftposSettlementController extends Controller
                 throw ValidationException::withMessages(['eftpos_transaction_ids' => 'Select only posted EFTPOS transactions belonging to your company and branch.']);
             }
 
+            if ($transactions->pluck('branch_id')->unique()->count() !== 1) {
+                throw ValidationException::withMessages(['eftpos_transaction_ids' => 'A provider settlement batch cannot combine transactions from different branches.']);
+            }
+
             $providers = $transactions->pluck('eftpos_provider')->filter()->unique()->values();
             if ($providers->count() !== 1) {
                 throw ValidationException::withMessages(['eftpos_transaction_ids' => 'A settlement batch must contain transactions from one EFTPOS provider only.']);
@@ -54,14 +58,20 @@ class PosEftposSettlementController extends Controller
                 throw ValidationException::withMessages(['eftpos_transaction_ids' => 'One or more transactions are already reserved by an active settlement batch.']);
             }
 
-            $bank = BankAccount::where('company_id', $companyId)->where('is_active', true)
-                ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
-                ->lockForUpdate()->findOrFail($data['destination_bank_account_id']);
+            $transactionBranchId = (int) $transactions->first()->branch_id;
+            $bank = BankAccount::where('company_id', $companyId)->where('branch_id', $transactionBranchId)
+                ->where('is_active', true)->lockForUpdate()->findOrFail($data['destination_bank_account_id']);
             abort_unless($bank->branch_id && $bank->currency === 'PGK', 422, 'Choose a PGK bank account assigned to the active branch.');
             $bankLedger = Account::where('company_id', $companyId)->whereKey($bank->account_id)->firstOrFail();
             abort_unless($bankLedger->account_type === 'asset' && $bankLedger->normal_balance === 'debit' && $bankLedger->is_active,
                 422, 'The settlement destination must map to an active debit-normal asset account.');
             abort_if($bankLedger->account_code === '1160', 422, 'Choose the actual bank deposit account, not EFTPOS clearing.');
+
+            if (DB::table('pos_eftpos_settlements')->where('company_id', $companyId)
+                ->where('provider_name', $providers->first())
+                ->where('settlement_reference', $data['settlement_reference'])->exists()) {
+                throw ValidationException::withMessages(['settlement_reference' => 'This provider settlement reference has already been recorded.']);
+            }
 
             $gross = round((float) $transactions->sum('amount'), 2);
             $fee = round((float) $data['fee_amount'], 2);

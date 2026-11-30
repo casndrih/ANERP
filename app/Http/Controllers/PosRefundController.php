@@ -93,7 +93,7 @@ class PosRefundController extends Controller
             abort_unless($till && $till->status === 'open' && (int) $till->branch_id === (int) $document->branch_id, 409, 'The refund till must still be open in the original branch.');
             $transaction = DB::table('pos_transactions')->where('company_id', $companyId)
                 ->lockForUpdate()->find($document->original_pos_transaction_id);
-            abort_unless($transaction && $transaction->status === 'posted', 409, 'Original POS cash sale is no longer eligible for a refund.');
+            abort_unless($transaction && $transaction->status === 'posted' && $transaction->payment_method === 'cash', 409, 'Original POS cash sale is no longer eligible for a cash refund.');
             $note = CustomerCreditNote::where('company_id', $companyId)->lockForUpdate()->findOrFail($document->customer_credit_note_id);
             abort_unless($note->status === 'posted' && $note->source_sales_return_id
                 && (int) $transaction->customer_invoice_id === (int) $note->customer_invoice_id, 409, 'Refund source credit note is not posted from a sales return for this POS invoice.');
@@ -239,7 +239,7 @@ class PosRefundController extends Controller
             $till = DB::table('pos_sessions')->where('company_id', $companyId)->lockForUpdate()->find($document->pos_session_id);
             abort_unless($till && $till->status === 'open' && (int) $till->branch_id === (int) $document->branch_id, 409, 'The cash-refund till must remain open in the original branch.');
             $transaction = DB::table('pos_transactions')->where('company_id', $companyId)->lockForUpdate()->find($document->pos_transaction_id);
-            abort_unless($transaction && $transaction->status === 'posted', 409, 'The original POS transaction is no longer posted.');
+            abort_unless($transaction && $transaction->status === 'posted' && $transaction->payment_method === 'cash', 409, 'Only a posted POS cash sale can be reversed through the till cash-void workflow.');
             $receipt = CustomerReceipt::where('company_id', $companyId)->lockForUpdate()->findOrFail($document->customer_receipt_id);
             abort_unless($receipt->status === 'posted' && round((float) $receipt->amount, 2) === round((float) $document->amount, 2)
                 && round((float) $transaction->amount, 2) === round((float) $document->amount, 2), 409, 'The original POS receipt and transaction no longer match the requested void amount.');
