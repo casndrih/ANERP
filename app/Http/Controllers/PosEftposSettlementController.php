@@ -35,6 +35,10 @@ class PosEftposSettlementController extends Controller
                 ->when($branchId, fn ($query) => $query->where('branch_id', $branchId))
                 ->whereIn('id', $data['eftpos_transaction_ids'])
                 ->where('payment_method', 'eftpos')->where('status', 'posted')
+                ->where(function ($query) {
+                    $query->whereNull('eftpos_provider_status')
+                        ->orWhereNotIn('eftpos_provider_status', ['declined', 'reversed', 'reversed_after_settlement']);
+                })
                 ->orderBy('id')->lockForUpdate()->get();
 
             if ($transactions->count() !== count($data['eftpos_transaction_ids'])) {
@@ -117,12 +121,13 @@ class PosEftposSettlementController extends Controller
                 ->where('lines.pos_eftpos_settlement_id', $document->id)
                 ->orderBy('transactions.id')->lockForUpdate()
                 ->select('lines.*', 'transactions.payment_method', 'transactions.status as transaction_status',
-                    'transactions.eftpos_provider', 'transactions.amount as transaction_amount')
+                    'transactions.eftpos_provider', 'transactions.eftpos_provider_status', 'transactions.amount as transaction_amount')
                 ->get();
             abort_if($lines->isEmpty(), 409, 'An EFTPOS settlement must contain at least one transaction.');
             foreach ($lines as $line) {
                 abort_unless($line->payment_method === 'eftpos' && $line->transaction_status === 'posted'
                     && $line->eftpos_provider === $document->provider_name
+                    && !in_array($line->eftpos_provider_status, ['declined', 'reversed', 'reversed_after_settlement'], true)
                     && abs((float) $line->amount - (float) $line->transaction_amount) < 0.009,
                     409, 'A selected EFTPOS transaction changed or no longer matches this settlement.');
             }
