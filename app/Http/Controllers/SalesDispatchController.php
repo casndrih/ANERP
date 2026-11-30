@@ -895,6 +895,14 @@ class SalesDispatchController extends Controller
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
                 ->lockForUpdate()->findOrFail($dispatch);
             abort_unless($manifest->status === 'dispatched', 409, 'Proof of delivery can only be recorded for a dispatched manifest.');
+            $activeRunStop = DB::table('sales_delivery_run_stops as stops')
+                ->join('sales_delivery_runs as runs', 'runs.id', '=', 'stops.sales_delivery_run_id')
+                ->where('stops.sales_dispatch_id', $manifest->id)
+                ->where('runs.status', 'in_progress')->lockForUpdate()
+                ->first(['stops.id', 'stops.status']);
+            if ($activeRunStop && $activeRunStop->status !== 'arrived') {
+                throw ValidationException::withMessages(['pod' => 'Record arrival at this delivery stop before submitting proof of delivery.']);
+            }
             $manifest->update([
                 'status' => 'delivered', 'received_by' => $data['received_by'],
                 'pod_reference' => $data['pod_reference'] ?? null,
