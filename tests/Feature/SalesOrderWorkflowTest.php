@@ -417,6 +417,9 @@ final class SalesOrderWorkflowTest extends TestCase
         $allocation = DB::table('sales_order_bin_allocations')->where('sales_order_id',$order->id)
             ->where('warehouse_bin_id',$pick->id)->first();
         $this->assertSame(1.0, (float) $allocation->reserved_quantity - (float) $allocation->picked_quantity);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->get(route('sales.orders.index'))->assertOk()->assertSee('Warehouse bin allocations')
+            ->assertSee('BIN-PICK-ALLOC')->assertSee('Reserved 2.000')->assertSee('Picked 1.000');
     }
 
     public function test_cancelling_approved_sales_order_releases_bin_allocations(): void

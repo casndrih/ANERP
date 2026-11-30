@@ -21,6 +21,20 @@
 @forelse($orders as $order)<tr class="border-t align-top"><td class="p-3"><div class="font-semibold">{{ $order->order_number }}</div><div class="mt-1 text-xs text-slate-500">{{ $order->lines->count() }} lines</div></td><td class="p-3"><div>{{ $order->customer?->name }}</div><div class="text-xs text-slate-500">{{ $order->warehouse?->name }}</div></td><td class="p-3">{{ $order->order_date?->format('Y-m-d') }}</td><td class="p-3 text-right tabular-nums"><div>K {{ number_format((float)$order->net_amount,2) }}</div><div class="text-xs text-slate-500">GST K {{ number_format((float)$order->gst_amount,2) }}</div><div class="font-semibold">K {{ number_format((float)$order->total_amount,2) }}</div></td><td class="p-3"><div class="font-semibold capitalize">{{ $order->status }}</div>
 <div class="mt-2 flex flex-wrap gap-2">@if($order->status==='draft')<form method="POST" action="{{ route('sales.orders.approve',$order->id) }}">@csrf<button class="rounded-full bg-blue-600 px-3 py-1.5 text-xs text-white">Approve</button></form>@elseif($order->status==='approved')<form method="POST" action="{{ route('sales.orders.fulfill',$order->id) }}">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-xs text-white">Fulfil & create invoice</button></form>@endif
 @if(in_array($order->status,['draft','approved']))<form method="POST" action="{{ route('sales.orders.cancel',$order->id) }}">@csrf<button class="rounded-full bg-white px-3 py-1.5 text-xs text-red-700 shadow-sm">Cancel</button></form>@endif</div>
+@if($order->binAllocations->isNotEmpty())
+<div class="mt-3 rounded-xl bg-slate-50 p-3">
+<div class="mb-2 flex flex-wrap items-center justify-between gap-2"><strong class="text-xs">Warehouse bin allocations</strong><span class="text-[11px] text-slate-500">{{ $order->binAllocations->where('status','reserved')->count() }} active allocations</span></div>
+<div class="space-y-1">
+@foreach($order->binAllocations as $allocation)
+<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+<span>{{ $allocation->orderLine?->product?->sku }} · {{ $allocation->warehouseBin?->code }} ({{ $allocation->warehouseBin?->bin_type }})</span>
+<span class="tabular-nums">Reserved {{ number_format((float)$allocation->reserved_quantity,3) }} · Picked {{ number_format((float)$allocation->picked_quantity,3) }} · Remaining {{ number_format(max(0,(float)$allocation->reserved_quantity-(float)$allocation->picked_quantity),3) }}</span>
+</div>
+@endforeach
+</div>
+<p class="mt-2 text-[11px] text-slate-500">Allocated stock is protected from other order reservations, bin transfers and quarantine moves until picked or released.</p>
+</div>
+@endif
 @if($order->status==='fulfilled')
 <div class="mt-3 rounded-xl bg-blue-50 p-3">
 <div class="font-semibold text-xs">Dispatch / partial delivery</div>
