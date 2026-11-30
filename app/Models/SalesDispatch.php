@@ -12,7 +12,7 @@ class SalesDispatch extends Model
 
     protected function casts(): array
     {
-        return ['dispatched_at' => 'datetime', 'delivered_at' => 'datetime'];
+        return ['dispatched_at' => 'datetime', 'delivered_at' => 'datetime', 'cancelled_at' => 'datetime'];
     }
 
     public function order(): BelongsTo { return $this->belongsTo(SalesOrder::class, 'sales_order_id'); }

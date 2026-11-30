@@ -454,4 +454,63 @@ final class SalesOrderWorkflowTest extends TestCase
             ->post(route('sales.orders.approve',$second->id))->assertRedirect()->assertSessionHasNoErrors();
     }
 
+
+    public function test_cancelling_prepared_dispatch_returns_picked_stock_and_restores_bin_allocation(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 5, 3, $creator->id, 'dispatch_cancel_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.store'), ['warehouse_id'=>$warehouse->id,'code'=>'PICK-DN-CANCEL','barcode'=>'BIN-DN-CANCEL','bin_type'=>'pick'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $bin = DB::table('warehouse_bins')->where('barcode','BIN-DN-CANCEL')->first();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.putaway'), ['warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'quantity'=>3])
+            ->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($creator)->withSession($session($creator))
+            ->post(route('sales.orders.store'), [
+                'warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>'SO-DN-CANCEL',
+                'order_date'=>'2026-11-30','gst_treatment'=>'out_of_scope',
+                'lines'=>[['product_id'=>$product->id,'quantity'=>2,'unit_price'=>10]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $order = SalesOrder::where('order_number','SO-DN-CANCEL')->firstOrFail();
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.orders.fulfill',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.store',$order->id), [
+                'dispatch_number'=>'DN-CANCEL-001','lines'=>[['sales_order_line_id'=>$line->id,'quantity'=>2]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $manifest = \App\Models\SalesDispatch::where('dispatch_number','DN-CANCEL-001')->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$manifest->id), [
+                'scan_code'=>$product->sku,'bin_barcode'=>$bin->barcode,'quantity'=>1,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.cancel',$manifest->id), [
+                'cancellation_reason'=>'Customer postponed delivery before goods left the warehouse.',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_dispatches', ['id'=>$manifest->id,'status'=>'cancelled']);
+        $this->assertDatabaseHas('stock_bin_movements', [
+            'warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'movement_type'=>'pick_return','quantity'=>1,
+            'reference_type'=>'sales_dispatch_cancel','reference_id'=>$manifest->id,
+        ]);
+        $allocation = DB::table('sales_order_bin_allocations')->where('sales_order_id',$order->id)->where('warehouse_bin_id',$bin->id)->first();
+        $this->assertSame(0.0, (float) $allocation->picked_quantity);
+        $this->assertSame(3.0, (float) DB::table('stock_bin_movements')->where('warehouse_bin_id',$bin->id)->where('product_id',$product->id)
+            ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance'));
+        $this->assertDatabaseHas('sales_dispatch_lines', ['sales_dispatch_id'=>$manifest->id,'picked_quantity'=>0]);
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.store',$order->id), [
+                'dispatch_number'=>'DN-CANCEL-002','lines'=>[['sales_order_line_id'=>$line->id,'quantity'=>2]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_dispatches', ['dispatch_number'=>'DN-CANCEL-002','status'=>'prepared']);
+    }
+
 }

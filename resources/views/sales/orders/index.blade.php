@@ -63,6 +63,7 @@
 <input name="quantity" type="number" min="0.001" step="0.001" value="1" required class="w-full rounded-lg bg-white p-2">
 <button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Record scan</button></form>
 <form method="POST" action="{{ route('sales.dispatches.dispatch',$manifest->id) }}" class="mt-2">@csrf<button class="rounded-full bg-slate-900 px-3 py-1.5 text-white">Confirm picked & dispatch</button></form>
+<form method="POST" action="{{ route('sales.dispatches.cancel',$manifest->id) }}" class="mt-2 flex flex-wrap gap-2">@csrf<input name="cancellation_reason" required maxlength="1000" placeholder="Reason for cancelling this prepared manifest" class="min-w-0 flex-1 rounded-lg bg-white p-2"><button class="rounded-full bg-red-600 px-3 py-1.5 text-white">Cancel & return picks</button></form>
 @elseif($manifest->status==='dispatched')
 <form method="POST" enctype="multipart/form-data" action="{{ route('sales.dispatches.pod',$manifest->id) }}" class="mt-2 space-y-2">@csrf
 <input name="received_by" required maxlength="160" placeholder="Received by (customer/site representative)" class="w-full rounded-lg bg-white p-2">
@@ -72,8 +73,9 @@
 <label class="block text-xs text-slate-600">Signed docket / delivery photos (up to 5 files) <input type="file" name="pod_files[]" accept="application/pdf,image/png,image/jpeg" multiple class="mt-1 block w-full rounded-lg bg-white p-2"></label>
 <p class="text-[11px] text-slate-500">Evidence is stored privately and can only be retrieved by authorised users in this company / branch.</p>
 <button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Record proof of delivery</button></form>
-@else<div class="mt-1 text-slate-600">Received by {{ $manifest->received_by }} · {{ $manifest->delivered_at?->format('Y-m-d H:i') }} @if($manifest->pod_reference)· POD {{ $manifest->pod_reference }}@endif</div>@if($manifest->pod_notes)<div class="text-slate-500">{{ $manifest->pod_notes }}</div>@endif
-@if($manifest->podAttachments->isNotEmpty())<div class="mt-2 space-y-1">@foreach($manifest->podAttachments as $evidence)<a class="block text-blue-700 underline" href="{{ route('sales.dispatches.pod-evidence',[$manifest->id,$evidence->id]) }}">{{ $evidence->evidence_type==='signature' ? 'Receiver signature' : 'POD document' }} · {{ $evidence->original_filename }} ({{ number_format($evidence->file_size/1024,1) }} KB)</a>@endforeach</div>@endif @endif
+@elseif($manifest->status==='delivered')<div class="mt-1 text-slate-600">Received by {{ $manifest->received_by }} · {{ $manifest->delivered_at?->format('Y-m-d H:i') }} @if($manifest->pod_reference)· POD {{ $manifest->pod_reference }}@endif</div>@if($manifest->pod_notes)<div class="text-slate-500">{{ $manifest->pod_notes }}</div>@endif
+@if($manifest->podAttachments->isNotEmpty())<div class="mt-2 space-y-1">@foreach($manifest->podAttachments as $evidence)<a class="block text-blue-700 underline" href="{{ route('sales.dispatches.pod-evidence',[$manifest->id,$evidence->id]) }}">{{ $evidence->evidence_type==='signature' ? 'Receiver signature' : 'POD document' }} · {{ $evidence->original_filename }} ({{ number_format($evidence->file_size/1024,1) }} KB)</a>@endforeach</div>@endif
+@else<div class="mt-1 text-red-700">Cancelled · {{ $manifest->cancelled_at?->format('Y-m-d H:i') }} · {{ $manifest->cancellation_reason }}</div>@endif
 </div>
 @endforeach
 </div>

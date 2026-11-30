@@ -143,7 +143,7 @@ class WarehouseBinController extends Controller
             $warehouseOnHand = InventoryLedger::onHand($companyId, (int) $bin->warehouse_id, (int) $product->id);
             $allocated = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $bin->warehouse_id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('transfer_out','dispatch_complete','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $available = $warehouseOnHand - $allocated;
             if ((float) $data['quantity'] > $available + 0.0005) {
@@ -195,7 +195,7 @@ class WarehouseBinController extends Controller
             }
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                 ->where('warehouse_id', $source->warehouse_id)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $reserved = $this->reservedBinQuantity($companyId, (int) $source->id, (int) $product->id);
             $available = max(0, $balance - $reserved);
@@ -242,7 +242,7 @@ class WarehouseBinController extends Controller
             $product = Product::where('company_id', $companyId)->where('is_active', true)->lockForUpdate()->findOrFail($data['product_id']);
             if (!$product->track_stock) throw ValidationException::withMessages(['product_id' => 'Stock tracking is disabled for this product.']);
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             $quantity = round((float) $data['quantity'], 3);
             $reserved = $this->reservedBinQuantity($companyId, (int) $source->id, (int) $product->id);
             $available = max(0, $balance - $reserved);
@@ -286,7 +286,7 @@ class WarehouseBinController extends Controller
             $hold = WarehouseBin::where('company_id', $companyId)->where('warehouse_id', $warehouse->id)->where('bin_type', 'quarantine')->where('is_active', true)->lockForUpdate()->findOrFail($case->quarantine_bin_id);
             $product = Product::where('company_id', $companyId)->lockForUpdate()->findOrFail($case->product_id); $quantity = (float) $case->quantity;
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $hold->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             if ($quantity > $balance + 0.0005) throw ValidationException::withMessages(['case' => 'The quarantine bin no longer contains the full case quantity. Reconcile the bin before disposition.']);
             $now = now();
             if ($action === 'release') {
@@ -340,7 +340,7 @@ class WarehouseBinController extends Controller
             $product = Product::where('company_id', $companyId)->where('is_active', true)->lockForUpdate()->findOrFail($data['product_id']);
             if (!$product->track_stock) throw ValidationException::withMessages(['product_id' => 'Stock tracking is disabled for this product.']);
             $expected = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_id', $bin->warehouse_id)->where('warehouse_bin_id', $bin->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             DB::table('stock_bin_cycle_counts')->insert([
                 'company_id' => $companyId, 'warehouse_id' => $bin->warehouse_id, 'warehouse_bin_id' => $bin->id, 'product_id' => $product->id,
                 'count_number' => 'CC-' . now()->format('ymd') . '-' . strtoupper(bin2hex(random_bytes(3))),
@@ -367,7 +367,7 @@ class WarehouseBinController extends Controller
             if ($bin->bin_type === 'quarantine') abort(409, 'Quarantine bins cannot be cycle-count adjusted.');
             $product = Product::where('company_id', $companyId)->lockForUpdate()->findOrFail($record->product_id);
             $current = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $bin->id)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             if (abs($current - (float) $record->expected_quantity) > 0.0005) throw ValidationException::withMessages(['count' => 'Bin stock changed after the count was captured. Perform a fresh physical count.']);
             $variance = round((float) $record->counted_quantity - $current, 3);
             $reserved = $this->reservedBinQuantity($companyId, (int) $bin->id, (int) $product->id);
@@ -443,7 +443,7 @@ class WarehouseBinController extends Controller
             $balance = fn ($binId) => (float) DB::table('stock_bin_movements')
                 ->where('company_id', $companyId)->where('warehouse_id', $record->warehouse_id)
                 ->where('warehouse_bin_id', $binId)->where('product_id', $product->id)
-                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
+                ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $pickOnHand = $balance($pick->id);
             $reserveOnHand = max(0, $balance($reserve->id) - $this->reservedBinQuantity($companyId, (int) $reserve->id, (int) $product->id));

@@ -124,7 +124,7 @@ class SalesDispatchController extends Controller
                 $binBalance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                     ->where('warehouse_id', $order->warehouse_id)->where('warehouse_bin_id', $bin->id)
                     ->where('product_id', $line->orderLine->product_id)
-                    ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
+                    ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in','pick_return') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
                 if ((float) $data['quantity'] > $binBalance + 0.0005) throw ValidationException::withMessages(['quantity' => 'The selected bin does not contain enough of this SKU. Bin balance: '.$binBalance.'.']);
 
                 $allocations = DB::table('sales_order_bin_allocations')->where('company_id', $companyId)
@@ -242,6 +242,72 @@ class SalesDispatchController extends Controller
         });
 
         return back()->with('status', 'Picked quantities dispatched and issued from inventory. The manifest is now awaiting proof of delivery.');
+    }
+
+    public function cancel(Request $request, int $dispatch)
+    {
+        CompanyAuthorizer::requirePermission($request, 'sales.fulfill');
+        $companyId = CompanyAuthorizer::activeCompanyId($request);
+        $branchId = CompanyAuthorizer::activeBranchId($request);
+        $data = $request->validate([
+            'cancellation_reason' => ['required', 'string', 'max:1000'],
+        ]);
+
+        DB::transaction(function () use ($dispatch, $companyId, $branchId, $request, $data) {
+            $manifest = SalesDispatch::where('company_id', $companyId)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->with('lines')->lockForUpdate()->findOrFail($dispatch);
+            abort_unless($manifest->status === 'prepared', 409, 'Only prepared dispatch manifests can be cancelled. Dispatched stock must be handled through the sales return workflow.');
+
+            $order = SalesOrder::where('company_id', $companyId)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->lockForUpdate()->findOrFail($manifest->sales_order_id);
+            $scans = DB::table('sales_dispatch_pick_scans')->where('sales_dispatch_id', $manifest->id)
+                ->orderBy('id')->lockForUpdate()->get();
+            $now = now();
+
+            foreach ($scans->whereNotNull('warehouse_bin_id')->groupBy(fn ($scan) => $scan->warehouse_bin_id.'|'.$scan->product_id) as $group) {
+                $scan = $group->first();
+                $quantity = round((float) $group->sum('quantity'), 3);
+                if ($quantity <= 0) continue;
+                DB::table('stock_bin_movements')->insert([
+                    'company_id' => $companyId, 'warehouse_id' => $order->warehouse_id,
+                    'warehouse_bin_id' => $scan->warehouse_bin_id, 'product_id' => $scan->product_id,
+                    'movement_type' => 'pick_return', 'quantity' => $quantity,
+                    'reference_type' => 'sales_dispatch_cancel', 'reference_id' => $manifest->id,
+                    'created_by' => $request->user()->id, 'occurred_at' => $now,
+                    'created_at' => $now, 'updated_at' => $now,
+                ]);
+            }
+
+            foreach ($scans->whereNotNull('warehouse_bin_id')->groupBy(fn ($scan) => $scan->sales_order_line_id.'|'.$scan->warehouse_bin_id) as $group) {
+                $scan = $group->first();
+                $quantity = round((float) $group->sum('quantity'), 3);
+                $allocation = DB::table('sales_order_bin_allocations')->where('company_id', $companyId)
+                    ->where('sales_order_id', $order->id)->where('sales_order_line_id', $scan->sales_order_line_id)
+                    ->where('warehouse_bin_id', $scan->warehouse_bin_id)->where('status', 'reserved')
+                    ->lockForUpdate()->first();
+                if ($allocation) {
+                    if ($quantity > (float) $allocation->picked_quantity + 0.0005) {
+                        abort(409, 'The pick allocation history does not match the manifest scans; reconcile before cancelling.');
+                    }
+                    DB::table('sales_order_bin_allocations')->where('id', $allocation->id)->update([
+                        'picked_quantity' => round(max(0, (float) $allocation->picked_quantity - $quantity), 3),
+                        'updated_at' => $now,
+                    ]);
+                }
+            }
+
+            DB::table('sales_dispatch_lines')->where('sales_dispatch_id', $manifest->id)->update([
+                'picked_quantity' => 0, 'updated_at' => $now,
+            ]);
+            $manifest->update([
+                'status' => 'cancelled', 'cancelled_by' => $request->user()->id,
+                'cancelled_at' => $now, 'cancellation_reason' => $data['cancellation_reason'],
+            ]);
+        });
+
+        return back()->with('status', 'Prepared dispatch cancelled. Scanned quantities were returned to their original bins and order allocations restored.');
     }
 
     public function pod(Request $request, int $dispatch)
