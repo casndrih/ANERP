@@ -189,7 +189,8 @@ class SalesOrderController extends Controller
 
             foreach ($document->lines as $line) {
                 DB::table('customer_invoice_lines')->insert([
-                    'customer_invoice_id' => $invoice->id, 'product_id' => $line->product_id,
+                    'customer_invoice_id' => $invoice->id, 'sales_order_line_id' => $line->id,
+                    'product_id' => $line->product_id,
                     'description' => $line->product?->name ?? 'Sales item',
                     'quantity' => $line->quantity, 'unit_price' => $line->unit_price,
                     'net_amount' => $line->net_amount, 'gst_rate' => $line->gst_rate,

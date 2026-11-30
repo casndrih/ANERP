@@ -17,6 +17,7 @@ return new class extends Migration {
             $table->foreignId('source_bin_id')->nullable()->constrained('warehouse_bins')->restrictOnDelete();
             $table->foreignId('quarantine_bin_id')->nullable()->constrained('warehouse_bins')->restrictOnDelete();
             $table->foreignId('stock_quarantine_case_id')->nullable()->constrained('stock_quarantine_cases')->restrictOnDelete();
+            $table->foreignId('customer_credit_note_id')->nullable()->constrained('customer_credit_notes')->restrictOnDelete();
             $table->string('variance_type', 20);
             $table->decimal('quantity', 14, 3);
             $table->decimal('original_line_quantity', 14, 3);

@@ -25,6 +25,7 @@ class SalesDispatchVariance extends Model
     public function sourceBin(): BelongsTo { return $this->belongsTo(WarehouseBin::class, 'source_bin_id'); }
     public function quarantineBin(): BelongsTo { return $this->belongsTo(WarehouseBin::class, 'quarantine_bin_id'); }
     public function quarantineCase(): BelongsTo { return $this->belongsTo(StockQuarantineCase::class, 'stock_quarantine_case_id'); }
+    public function customerCreditNote(): BelongsTo { return $this->belongsTo(CustomerCreditNote::class, 'customer_credit_note_id'); }
     public function reporter(): BelongsTo { return $this->belongsTo(User::class, 'reported_by'); }
     public function reviewer(): BelongsTo { return $this->belongsTo(User::class, 'reviewed_by'); }
 }

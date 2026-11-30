@@ -88,6 +88,9 @@
 @if($variance->status==='pending')
 <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
 <form method="POST" action="{{ route('sales.dispatches.variances.approve',$variance->id) }}" class="space-y-1">@csrf
+@if($order->invoice?->status==='posted')
+<input name="credit_note_id" type="number" min="1" placeholder="Posted customer credit note ID" class="w-full rounded-lg bg-slate-100 p-2">
+@endif
 <input name="review_notes" required maxlength="1000" placeholder="Approval notes" class="w-full rounded-lg bg-slate-100 p-2">
 <button class="rounded-full bg-blue-600 px-3 py-1.5 text-white">Approve discrepancy</button>
 </form>

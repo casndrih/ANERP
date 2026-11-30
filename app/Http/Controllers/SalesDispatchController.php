@@ -396,6 +396,7 @@ class SalesDispatchController extends Controller
         $branchId = CompanyAuthorizer::activeBranchId($request);
         $data = $request->validate([
             'review_notes' => ['required', 'string', 'max:1000'],
+            'credit_note_id' => ['nullable', 'integer'],
         ]);
 
         DB::transaction(function () use ($request, $variance, $decision, $companyId, $branchId, $data) {
@@ -438,6 +439,72 @@ class SalesDispatchController extends Controller
             abort_unless($orderLine, 404);
             $product = DB::table('products')->where('company_id', $companyId)->where('id', $orderLine->product_id)->lockForUpdate()->first();
             abort_unless($product, 404);
+
+            $invoice = DB::table('customer_invoices')->where('company_id', $companyId)
+                ->where('sales_order_id', $order->id)->lockForUpdate()->first();
+            abort_unless($invoice, 409, 'The fulfilled sales order has no linked customer invoice; reconcile the finance document before approving this variance.');
+            $invoiceLine = DB::table('customer_invoice_lines')->where('customer_invoice_id', $invoice->id)
+                ->where('sales_order_line_id', $record->sales_order_line_id)->lockForUpdate()->first();
+            if (!$invoiceLine) {
+                $legacyCandidates = DB::table('customer_invoice_lines')->where('customer_invoice_id', $invoice->id)
+                    ->where('product_id', $orderLine->product_id)->lockForUpdate()->get();
+                if ($legacyCandidates->count() !== 1) {
+                    throw ValidationException::withMessages(['variance' => 'The invoice line cannot be matched unambiguously to this sales-order line. Finance must reconcile the invoice before approval.']);
+                }
+                $invoiceLine = $legacyCandidates->first();
+            }
+
+            $creditNoteId = null;
+            if ($invoice->status === 'draft') {
+                $revisedInvoiceQuantity = round((float) $invoiceLine->quantity - $quantity, 3);
+                if ($revisedInvoiceQuantity < -0.0005) {
+                    throw ValidationException::withMessages(['variance' => 'The discrepancy exceeds the quantity on the draft invoice line. Reconcile the invoice before approval.']);
+                }
+                $revisedNet = round(max(0, $revisedInvoiceQuantity) * (float) $invoiceLine->unit_price, 2);
+                $revisedGst = round($revisedNet * (float) $invoiceLine->gst_rate / 100, 2);
+                DB::table('customer_invoice_lines')->where('id', $invoiceLine->id)->update([
+                    'quantity' => max(0, $revisedInvoiceQuantity),
+                    'net_amount' => $revisedNet,
+                    'gst_amount' => $revisedGst,
+                    'total_amount' => round($revisedNet + $revisedGst, 2),
+                    'updated_at' => now(),
+                ]);
+                $invoiceTotals = DB::table('customer_invoice_lines')->where('customer_invoice_id', $invoice->id)
+                    ->selectRaw('COALESCE(SUM(net_amount),0) AS net_amount, COALESCE(SUM(gst_amount),0) AS gst_amount, COALESCE(SUM(total_amount),0) AS total_amount')
+                    ->first();
+                DB::table('customer_invoices')->where('id', $invoice->id)->update([
+                    'net_amount' => $invoiceTotals->net_amount,
+                    'gst_amount' => $invoiceTotals->gst_amount,
+                    'amount' => $invoiceTotals->total_amount,
+                    'updated_at' => now(),
+                ]);
+            } elseif ($invoice->status === 'posted') {
+                $creditNoteId = (int) ($data['credit_note_id'] ?? 0);
+                $creditNote = $creditNoteId
+                    ? DB::table('customer_credit_notes')->where('company_id', $companyId)
+                        ->where('customer_invoice_id', $invoice->id)->where('id', $creditNoteId)
+                        ->where('status', 'posted')->lockForUpdate()->first()
+                    : null;
+                if (!$creditNote) {
+                    throw ValidationException::withMessages(['credit_note_id' => 'This invoice is already posted. Link a posted customer credit note for the undelivered quantity before approving the dispatch variance.']);
+                }
+                $linkedVariances = DB::table('sales_dispatch_variances as v')
+                    ->join('customer_invoice_lines as il', 'il.sales_order_line_id', '=', 'v.sales_order_line_id')
+                    ->where('v.customer_credit_note_id', $creditNoteId)->where('v.status', 'approved')
+                    ->select('v.quantity', 'il.unit_price', 'il.gst_rate')->get();
+                $requiredCredit = 0.0;
+                foreach ($linkedVariances as $linked) {
+                    $linkedNet = round((float) $linked->quantity * (float) $linked->unit_price, 2);
+                    $requiredCredit += round($linkedNet + round($linkedNet * (float) $linked->gst_rate / 100, 2), 2);
+                }
+                $currentNet = round($quantity * (float) $invoiceLine->unit_price, 2);
+                $requiredCredit += round($currentNet + round($currentNet * (float) $invoiceLine->gst_rate / 100, 2), 2);
+                if ($requiredCredit > (float) $creditNote->amount + 0.009) {
+                    throw ValidationException::withMessages(['credit_note_id' => 'The posted credit note amount does not cover all dispatch variances linked to it.']);
+                }
+            } else {
+                throw ValidationException::withMessages(['variance' => 'The linked invoice is not in a state that permits dispatch variance approval.']);
+            }
 
             $sourceBin = null;
             $quarantineBin = null;
@@ -532,6 +599,7 @@ class SalesDispatchController extends Controller
                 'status' => 'approved', 'revised_line_quantity' => $revisedQuantity,
                 'reviewed_by' => $request->user()->id, 'reviewed_at' => $now,
                 'review_notes' => $data['review_notes'], 'stock_quarantine_case_id' => $quarantineCaseId,
+                'customer_credit_note_id' => $creditNoteId,
                 'updated_at' => $now,
             ]);
         });

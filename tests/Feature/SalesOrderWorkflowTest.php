@@ -572,6 +572,11 @@ final class SalesOrderWorkflowTest extends TestCase
 
         $this->assertSame(3.0,(float) DB::table('sales_dispatch_lines')->where('id',$line->id)->value('quantity'));
         $this->assertSame(8.0,InventoryLedger::onHand($company->id,$warehouse->id,$product->id));
+        $invoiceLine = DB::table('customer_invoice_lines')->where('customer_invoice_id',$order->customer_invoice_id)
+            ->where('sales_order_line_id',$line->sales_order_line_id)->first();
+        $this->assertSame(3.0,(float) $invoiceLine->quantity);
+        $this->assertSame(30.0,(float) $invoiceLine->net_amount);
+        $this->assertSame(30.0,(float) DB::table('customer_invoices')->where('id',$order->customer_invoice_id)->value('amount'));
         $this->assertDatabaseHas('stock_bin_movements',[
             'warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'movement_type'=>'cycle_count_out','quantity'=>2,
             'reference_type'=>'dispatch_variance','reference_id'=>$approvedVariance->id,
