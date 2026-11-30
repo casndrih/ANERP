@@ -124,8 +124,26 @@ class SalesDispatchController extends Controller
                 $binBalance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)
                     ->where('warehouse_id', $order->warehouse_id)->where('warehouse_bin_id', $bin->id)
                     ->where('product_id', $line->orderLine->product_id)
-                    ->selectRaw('COALESCE(SUM(CASE WHEN movement_type IN (\'putaway\',\'transfer_in\',\'quarantine_release_in\') THEN quantity WHEN movement_type IN (\'pick\',\'transfer_out\',\'quarantine_out\') THEN -quantity ELSE 0 END),0) AS balance')->value('balance');
+                    ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
                 if ((float) $data['quantity'] > $binBalance + 0.0005) throw ValidationException::withMessages(['quantity' => 'The selected bin does not contain enough of this SKU. Bin balance: '.$binBalance.'.']);
+
+                $allocations = DB::table('sales_order_bin_allocations')->where('company_id', $companyId)
+                    ->where('sales_order_id', $order->id)->where('sales_order_line_id', $line->orderLine->id)
+                    ->where('status', 'reserved')->orderBy('id')->lockForUpdate()->get();
+                if ($allocations->isNotEmpty()) {
+                    $allocation = $allocations->firstWhere('warehouse_bin_id', $bin->id);
+                    $allocatedAvailable = $allocation
+                        ? max(0, (float) $allocation->reserved_quantity - (float) $allocation->picked_quantity)
+                        : 0;
+                    if ((float) $data['quantity'] > $allocatedAvailable + 0.0005) {
+                        throw ValidationException::withMessages(['bin_barcode' => 'This bin is not allocated to the order line, or its remaining allocation is insufficient.']);
+                    }
+                    DB::table('sales_order_bin_allocations')->where('id', $allocation->id)->update([
+                        'picked_quantity' => round((float) $allocation->picked_quantity + (float) $data['quantity'], 3),
+                        'updated_at' => now(),
+                    ]);
+                }
+
                 DB::table('stock_bin_movements')->insert([
                     'company_id' => $companyId, 'warehouse_id' => $order->warehouse_id, 'warehouse_bin_id' => $bin->id,
                     'product_id' => $line->orderLine->product_id, 'movement_type' => 'pick',

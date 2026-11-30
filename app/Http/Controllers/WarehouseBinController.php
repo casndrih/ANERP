@@ -15,6 +15,17 @@ use Illuminate\Validation\ValidationException;
 class WarehouseBinController extends Controller
 {
 
+    private function reservedBinQuantity(int $companyId, int $binId, int $productId): float
+    {
+        return (float) DB::table('sales_order_bin_allocations as a')
+            ->join('sales_orders as so', 'so.id', '=', 'a.sales_order_id')
+            ->where('a.company_id', $companyId)->where('a.warehouse_bin_id', $binId)
+            ->where('a.product_id', $productId)->where('a.status', 'reserved')
+            ->whereIn('so.status', ['approved', 'fulfilled'])
+            ->selectRaw('COALESCE(SUM(CASE WHEN a.reserved_quantity > a.picked_quantity THEN a.reserved_quantity - a.picked_quantity ELSE 0 END), 0) AS reserved_quantity')
+            ->value('reserved_quantity');
+    }
+
     private function filteredBinBalances(Request $request, int $companyId, ?int $branchId)
     {
         $filters = $request->validate([
@@ -186,8 +197,10 @@ class WarehouseBinController extends Controller
                 ->where('warehouse_id', $source->warehouse_id)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
                 ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
-            if ((float) $data['quantity'] > $balance + 0.0005) {
-                throw ValidationException::withMessages(['quantity' => 'Transfer exceeds the source bin balance. Available: '.$balance.'.']);
+            $reserved = $this->reservedBinQuantity($companyId, (int) $source->id, (int) $product->id);
+            $available = max(0, $balance - $reserved);
+            if ((float) $data['quantity'] > $available + 0.0005) {
+                throw ValidationException::withMessages(['quantity' => 'Transfer exceeds unreserved source-bin stock. Available: '.$available.'.']);
             }
             $quantity = round((float) $data['quantity'], 3);
             $now = now();
@@ -231,7 +244,9 @@ class WarehouseBinController extends Controller
             $balance = (float) DB::table('stock_bin_movements')->where('company_id', $companyId)->where('warehouse_bin_id', $source->id)->where('product_id', $product->id)
                 ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             $quantity = round((float) $data['quantity'], 3);
-            if ($quantity > $balance + 0.0005) throw ValidationException::withMessages(['quantity' => 'Quarantine quantity exceeds source-bin stock. Available: '.$balance.'.']);
+            $reserved = $this->reservedBinQuantity($companyId, (int) $source->id, (int) $product->id);
+            $available = max(0, $balance - $reserved);
+            if ($quantity > $available + 0.0005) throw ValidationException::withMessages(['quantity' => 'Quarantine quantity exceeds unreserved source-bin stock. Available: '.$available.'.']);
             $caseId = DB::table('stock_quarantine_cases')->insertGetId([
                 'company_id' => $companyId, 'warehouse_id' => $source->warehouse_id, 'product_id' => $product->id,
                 'source_bin_id' => $source->id, 'quarantine_bin_id' => $hold->id,
@@ -355,6 +370,10 @@ class WarehouseBinController extends Controller
                 ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")->value('balance');
             if (abs($current - (float) $record->expected_quantity) > 0.0005) throw ValidationException::withMessages(['count' => 'Bin stock changed after the count was captured. Perform a fresh physical count.']);
             $variance = round((float) $record->counted_quantity - $current, 3);
+            $reserved = $this->reservedBinQuantity($companyId, (int) $bin->id, (int) $product->id);
+            if ((float) $record->counted_quantity + 0.0005 < $reserved) {
+                throw ValidationException::withMessages(['count' => 'The physical count is below stock reserved for approved sales orders. Resolve the allocations before approving this variance.']);
+            }
             if (abs($variance) > 0.0005) {
                 InventoryLedger::record($companyId, (int) $bin->warehouse_id, (int) $product->id, $variance > 0 ? 'adjustment_in' : 'adjustment_out', abs($variance), (float) ($product->standard_cost ?? 0), (int) $request->user()->id, 'bin_cycle_count', $count, $data['approval_notes']);
                 DB::table('stock_bin_movements')->insert([
@@ -427,7 +446,7 @@ class WarehouseBinController extends Controller
                 ->selectRaw("COALESCE(SUM(CASE WHEN movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in') THEN quantity WHEN movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out') THEN -quantity ELSE 0 END),0) AS balance")
                 ->value('balance');
             $pickOnHand = $balance($pick->id);
-            $reserveOnHand = $balance($reserve->id);
+            $reserveOnHand = max(0, $balance($reserve->id) - $this->reservedBinQuantity($companyId, (int) $reserve->id, (int) $product->id));
             if ($pickOnHand > (float) $record->minimum_quantity + 0.0005) {
                 throw ValidationException::withMessages(['rule' => 'Pick-bin stock is above its minimum; replenishment is not currently required.']);
             }

@@ -126,18 +126,15 @@ class SalesOrderController extends Controller
             foreach ($document->lines as $line) {
                 Product::where('company_id', $companyId)->whereKey($line->product_id)->lockForUpdate()->firstOrFail();
                 $onHand = InventoryLedger::onHand($companyId, (int) $document->warehouse_id, (int) $line->product_id);
-                $reserved = (float) DB::table('sales_order_lines')
-                    ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
-                    ->where('sales_orders.company_id', $companyId)
-                    ->where('sales_orders.warehouse_id', $document->warehouse_id)
-                    ->where('sales_order_lines.product_id', $line->product_id)
-                    ->where('sales_orders.status', 'approved')
-                    ->where('sales_orders.id', '!=', $document->id)
-                    ->sum('sales_order_lines.quantity');
+                $reserved = $this->otherReservedWarehouseQuantity($companyId, (int) $document->warehouse_id, (int) $line->product_id, (int) $document->id);
                 $available = round($onHand - $reserved, 3);
                 if ((float) $line->quantity > $available + 0.0005) {
                     throw ValidationException::withMessages(['stock' => "Insufficient unreserved stock for {$line->product?->name}. Available: {$available}."]);
                 }
+                $this->allocateOrderLineToBins(
+                    $companyId, (int) $document->warehouse_id, (int) $document->id,
+                    (int) $line->id, (int) $line->product_id, (float) $line->quantity, (int) $request->user()->id
+                );
             }
 
             $document->update(['status' => 'approved', 'approved_by' => $request->user()->id, 'approved_at' => now()]);
@@ -165,14 +162,7 @@ class SalesOrderController extends Controller
             foreach ($document->lines as $line) {
                 Product::where('company_id', $companyId)->whereKey($line->product_id)->lockForUpdate()->firstOrFail();
                 $onHand = InventoryLedger::onHand($companyId, (int) $warehouse->id, (int) $line->product_id);
-                $otherReserved = (float) DB::table('sales_order_lines')
-                    ->join('sales_orders', 'sales_orders.id', '=', 'sales_order_lines.sales_order_id')
-                    ->where('sales_orders.company_id', $companyId)
-                    ->where('sales_orders.warehouse_id', $warehouse->id)
-                    ->where('sales_order_lines.product_id', $line->product_id)
-                    ->where('sales_orders.status', 'approved')
-                    ->where('sales_orders.id', '!=', $document->id)
-                    ->sum('sales_order_lines.quantity');
+                $otherReserved = $this->otherReservedWarehouseQuantity($companyId, (int) $warehouse->id, (int) $line->product_id, (int) $document->id);
                 if ((float) $line->quantity > round($onHand - $otherReserved, 3) + 0.0005) {
                     throw ValidationException::withMessages(['stock' => "Reserved stock for {$line->product?->name} is no longer available. Replenish or cancel another order first."]);
                 }
@@ -227,8 +217,95 @@ class SalesOrderController extends Controller
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
                 ->lockForUpdate()->findOrFail($order);
             abort_unless(in_array($document->status, ['draft', 'approved'], true), 409, 'Only draft or approved sales orders can be cancelled.');
+            DB::table('sales_order_bin_allocations')->where('company_id', $companyId)
+                ->where('sales_order_id', $document->id)->where('status', 'reserved')
+                ->update(['status' => 'released', 'released_at' => now(), 'updated_at' => now()]);
             $document->update(['status' => 'cancelled', 'cancelled_by' => $request->user()->id, 'cancelled_at' => now()]);
         });
         return back()->with('status', 'Sales order cancelled; its reserved stock is released.');
     }
+
+    private function otherReservedWarehouseQuantity(int $companyId, int $warehouseId, int $productId, int $excludeOrderId): float
+    {
+        $issued = DB::table('sales_dispatch_lines as sdl')
+            ->join('sales_dispatches as sd', 'sd.id', '=', 'sdl.sales_dispatch_id')
+            ->whereIn('sd.status', ['dispatched', 'delivered'])
+            ->select('sdl.sales_order_line_id')
+            ->selectRaw('SUM(sdl.quantity) AS issued_quantity')
+            ->groupBy('sdl.sales_order_line_id');
+
+        return (float) DB::table('sales_order_lines as sol')
+            ->join('sales_orders as so', 'so.id', '=', 'sol.sales_order_id')
+            ->leftJoinSub($issued, 'issued', 'issued.sales_order_line_id', '=', 'sol.id')
+            ->where('so.company_id', $companyId)->where('so.warehouse_id', $warehouseId)
+            ->where('sol.product_id', $productId)->whereIn('so.status', ['approved', 'fulfilled'])
+            ->where('so.id', '!=', $excludeOrderId)
+            ->selectRaw('COALESCE(SUM(CASE WHEN sol.quantity - COALESCE(issued.issued_quantity, 0) > 0 THEN sol.quantity - COALESCE(issued.issued_quantity, 0) ELSE 0 END), 0) AS reserved_quantity')
+            ->value('reserved_quantity');
+    }
+
+    private function allocateOrderLineToBins(
+        int $companyId, int $warehouseId, int $orderId, int $orderLineId,
+        int $productId, float $quantity, int $userId
+    ): void {
+        $hasBins = DB::table('warehouse_bins')->where('company_id', $companyId)
+            ->where('warehouse_id', $warehouseId)->where('is_active', true)->exists();
+        if (!$hasBins) return;
+
+        $bins = DB::table('warehouse_bins')->where('company_id', $companyId)
+            ->where('warehouse_id', $warehouseId)->where('is_active', true)
+            ->whereIn('bin_type', ['pick', 'reserve'])
+            ->orderByRaw("CASE WHEN bin_type = 'pick' THEN 0 ELSE 1 END")
+            ->orderBy('code')->lockForUpdate()->get();
+        if ($bins->isEmpty()) {
+            throw ValidationException::withMessages(['stock' => 'This warehouse has bins configured but no active pick or reserve bins for sales allocation.']);
+        }
+
+        $binIds = $bins->pluck('id')->all();
+        $in = "movement_type IN ('putaway','transfer_in','quarantine_in','quarantine_release_in','cycle_count_in')";
+        $out = "movement_type IN ('pick','transfer_out','quarantine_out','quarantine_release_out','quarantine_dispose','cycle_count_out')";
+        $balances = DB::table('stock_bin_movements')->where('company_id', $companyId)
+            ->where('warehouse_id', $warehouseId)->where('product_id', $productId)->whereIn('warehouse_bin_id', $binIds)
+            ->select('warehouse_bin_id')
+            ->selectRaw("SUM(CASE WHEN {$in} THEN quantity WHEN {$out} THEN -quantity ELSE 0 END) AS balance")
+            ->groupBy('warehouse_bin_id')->pluck('balance', 'warehouse_bin_id');
+
+        $reserved = DB::table('sales_order_bin_allocations as a')
+            ->join('sales_orders as so', 'so.id', '=', 'a.sales_order_id')
+            ->where('a.company_id', $companyId)->where('a.warehouse_id', $warehouseId)
+            ->where('a.product_id', $productId)->where('a.status', 'reserved')
+            ->whereIn('so.status', ['approved', 'fulfilled'])->where('so.id', '!=', $orderId)
+            ->select('a.warehouse_bin_id')->selectRaw('SUM(a.reserved_quantity - a.picked_quantity) AS reserved_quantity')
+            ->groupBy('a.warehouse_bin_id')->pluck('reserved_quantity', 'a.warehouse_bin_id');
+
+        $remaining = round($quantity, 3);
+        $availableByBin = [];
+        $availableTotal = 0.0;
+        foreach ($bins as $bin) {
+            $available = max(0, (float) ($balances[$bin->id] ?? 0) - (float) ($reserved[$bin->id] ?? 0));
+            $availableByBin[$bin->id] = $available;
+            $availableTotal += $available;
+        }
+        if ($remaining > $availableTotal + 0.0005) {
+            throw ValidationException::withMessages([
+                'stock' => 'Insufficient unreserved stock in active pick / reserve bins. Bin-available quantity: '.number_format($availableTotal, 3, '.', '').'.',
+            ]);
+        }
+
+        $branchId = DB::table('sales_orders')->where('id', $orderId)->value('branch_id');
+        foreach ($bins as $bin) {
+            if ($remaining <= 0.0005) break;
+            $take = round(min($remaining, $availableByBin[$bin->id]), 3);
+            if ($take <= 0) continue;
+            DB::table('sales_order_bin_allocations')->insert([
+                'company_id' => $companyId, 'branch_id' => $branchId,
+                'sales_order_id' => $orderId, 'sales_order_line_id' => $orderLineId,
+                'warehouse_id' => $warehouseId, 'warehouse_bin_id' => $bin->id, 'product_id' => $productId,
+                'reserved_quantity' => $take, 'picked_quantity' => 0, 'status' => 'reserved',
+                'allocated_by' => $userId, 'allocated_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $remaining = round($remaining - $take, 3);
+        }
+    }
+
 }

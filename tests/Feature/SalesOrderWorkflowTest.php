@@ -352,4 +352,103 @@ final class SalesOrderWorkflowTest extends TestCase
     {
         return ['active_company_id' => $company->id, 'mfa_verified_user_id' => $user->id];
     }
+
+    public function test_sales_order_approval_reserves_specific_bins_and_picking_cannot_use_an_unallocated_bin(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 8, 3, $creator->id, 'bin_allocation_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+
+        foreach ([['PICK-ALLOC','BIN-PICK-ALLOC','pick',2],['RES-ALLOC','BIN-RES-ALLOC','reserve',2],['RES-FREE','BIN-RES-FREE','reserve',1]] as [$code,$barcode,$type,$qty]) {
+            $this->actingAs($fulfiller)->withSession($session($fulfiller))
+                ->post(route('inventory.bins.store'), [
+                    'warehouse_id'=>$warehouse->id,'code'=>$code,'barcode'=>$barcode,'bin_type'=>$type,
+                ])->assertRedirect()->assertSessionHasNoErrors();
+            $bin = DB::table('warehouse_bins')->where('company_id',$company->id)->where('barcode',$barcode)->first();
+            $this->actingAs($fulfiller)->withSession($session($fulfiller))
+                ->post(route('inventory.bins.putaway'), [
+                    'warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'quantity'=>$qty,
+                ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $pick = DB::table('warehouse_bins')->where('barcode','BIN-PICK-ALLOC')->first();
+        $freeReserve = DB::table('warehouse_bins')->where('barcode','BIN-RES-FREE')->first();
+
+        foreach ([['SO-ALLOC-1',4],['SO-ALLOC-2',2]] as [$number,$qty]) {
+            $this->actingAs($creator)->withSession($session($creator))
+                ->post(route('sales.orders.store'), [
+                    'warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>$number,
+                    'order_date'=>'2026-11-30','gst_treatment'=>'out_of_scope',
+                    'lines'=>[['product_id'=>$product->id,'quantity'=>$qty,'unit_price'=>10]],
+                ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $order = SalesOrder::where('order_number','SO-ALLOC-1')->firstOrFail();
+        $second = SalesOrder::where('order_number','SO-ALLOC-2')->firstOrFail();
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $allocations = DB::table('sales_order_bin_allocations')->where('sales_order_id',$order->id)->get();
+        $this->assertSame(4.0, (float) $allocations->sum('reserved_quantity'));
+        $this->assertSame(2.0, (float) $allocations->firstWhere('warehouse_bin_id',$pick->id)->reserved_quantity);
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$second->id))->assertSessionHasErrors('stock');
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.orders.fulfill',$order->id))->assertRedirect()->assertSessionHasNoErrors();
+        $line = $order->lines()->firstOrFail();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.store',$order->id), [
+                'dispatch_number'=>'DN-ALLOC-1','lines'=>[['sales_order_line_id'=>$line->id,'quantity'=>1]],
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $dispatch = \App\Models\SalesDispatch::where('dispatch_number','DN-ALLOC-1')->firstOrFail();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$dispatch->id), [
+                'scan_code'=>$product->sku,'bin_barcode'=>$freeReserve->barcode,'quantity'=>1,
+            ])->assertSessionHasErrors('bin_barcode');
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('sales.dispatches.scan',$dispatch->id), [
+                'scan_code'=>$product->sku,'bin_barcode'=>$pick->barcode,'quantity'=>1,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.transfer'), [
+                'source_bin_id'=>$pick->id,'destination_bin_id'=>$freeReserve->id,
+                'product_id'=>$product->id,'quantity'=>0.5,
+            ])->assertSessionHasErrors('quantity');
+        $allocation = DB::table('sales_order_bin_allocations')->where('sales_order_id',$order->id)
+            ->where('warehouse_bin_id',$pick->id)->first();
+        $this->assertSame(1.0, (float) $allocation->reserved_quantity - (float) $allocation->picked_quantity);
+    }
+
+    public function test_cancelling_approved_sales_order_releases_bin_allocations(): void
+    {
+        [$company, $branch, $warehouse, $customer, $product, $creator, $approver, $fulfiller] = array_slice($this->fixture(), 0, 8);
+        InventoryLedger::record($company->id, $warehouse->id, $product->id, 'opening', 5, 3, $creator->id, 'bin_cancel_opening');
+        $session = fn ($user) => $this->sessionData($company, $user);
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.store'), ['warehouse_id'=>$warehouse->id,'code'=>'PICK-CANCEL','barcode'=>'BIN-CANCEL','bin_type'=>'pick'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $bin = DB::table('warehouse_bins')->where('barcode','BIN-CANCEL')->first();
+        $this->actingAs($fulfiller)->withSession($session($fulfiller))
+            ->post(route('inventory.bins.putaway'), ['warehouse_bin_id'=>$bin->id,'product_id'=>$product->id,'quantity'=>3])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        foreach (['SO-CANCEL-1','SO-CANCEL-2'] as $number) {
+            $this->actingAs($creator)->withSession($session($creator))
+                ->post(route('sales.orders.store'), [
+                    'warehouse_id'=>$warehouse->id,'customer_id'=>$customer->id,'order_number'=>$number,
+                    'order_date'=>'2026-11-30','gst_treatment'=>'out_of_scope',
+                    'lines'=>[['product_id'=>$product->id,'quantity'=>2,'unit_price'=>10]],
+                ])->assertRedirect()->assertSessionHasNoErrors();
+        }
+        $first = SalesOrder::where('order_number','SO-CANCEL-1')->firstOrFail();
+        $second = SalesOrder::where('order_number','SO-CANCEL-2')->firstOrFail();
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$first->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_order_bin_allocations',['sales_order_id'=>$first->id,'status'=>'reserved']);
+        $this->actingAs($creator)->withSession($session($creator))
+            ->post(route('sales.orders.cancel',$first->id))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseHas('sales_order_bin_allocations',['sales_order_id'=>$first->id,'status'=>'released']);
+        $this->actingAs($approver)->withSession($session($approver))
+            ->post(route('sales.orders.approve',$second->id))->assertRedirect()->assertSessionHasNoErrors();
+    }
+
 }
