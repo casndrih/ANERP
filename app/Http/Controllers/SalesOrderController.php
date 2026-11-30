@@ -77,8 +77,8 @@ class SalesOrderController extends Controller
             ])
             ->selectRaw('COALESCE(shipped.dispatched_quantity, 0) AS dispatched_quantity')
             ->selectRaw('COALESCE(picking.prepared_quantity, 0) AS prepared_quantity')
-            ->selectRaw('GREATEST(lines.quantity - COALESCE(shipped.dispatched_quantity, 0) - COALESCE(picking.prepared_quantity, 0), 0) AS backorder_quantity')
-            ->havingRaw('backorder_quantity > 0.0005')
+            ->selectRaw('CASE WHEN lines.quantity - COALESCE(shipped.dispatched_quantity, 0) - COALESCE(picking.prepared_quantity, 0) > 0 THEN lines.quantity - COALESCE(shipped.dispatched_quantity, 0) - COALESCE(picking.prepared_quantity, 0) ELSE 0 END AS backorder_quantity')
+            ->whereRaw('lines.quantity - COALESCE(shipped.dispatched_quantity, 0) - COALESCE(picking.prepared_quantity, 0) > 0.0005')
             ->orderBy('orders.order_date')->orderBy('orders.order_number')->orderBy('products.name')->get();
 
         return response()->streamDownload(function () use ($rows) {
