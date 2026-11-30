@@ -42,8 +42,8 @@ class PosEftposWebhookController extends Controller
             'provider_reference' => ['nullable', 'string', 'max:120'],
             'terminal_id' => ['nullable', 'string', 'max:80'],
             'authorization_code' => ['nullable', 'string', 'max:120'],
-            'amount' => ['nullable', 'numeric', 'gt:0'],
-            'currency' => ['nullable', 'string', 'size:3'],
+            'amount' => ['required', 'numeric', 'gt:0'],
+            'currency' => ['required', 'string', 'size:3'],
             'occurred_at' => ['nullable', 'date'],
         ])->validate();
 

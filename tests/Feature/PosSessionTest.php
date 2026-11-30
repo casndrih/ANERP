@@ -273,6 +273,22 @@ final class PosSessionTest extends TestCase
             'event_id' => 'EVT-REV-001', 'event_type' => 'reversal.confirmed',
             'processing_status' => 'processed',
         ]);
+
+        $bankLedger = Account::create([
+            'company_id' => $company->id, 'account_code' => '1001', 'name' => 'Settlement Bank',
+            'account_type' => 'asset', 'normal_balance' => 'debit', 'is_control_account' => true, 'is_active' => true,
+        ]);
+        $settlementBank = BankAccount::create([
+            'company_id' => $company->id, 'branch_id' => $branch->id, 'account_id' => $bankLedger->id,
+            'code' => 'BANK-WEBHOOK-SETTLE', 'name' => 'Settlement Bank', 'currency' => 'PGK', 'is_active' => true,
+        ]);
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.eftpos-settlements.store'), [
+                'destination_bank_account_id' => $settlementBank->id,
+                'settlement_reference' => 'BATCH-WEBHOOK-REVERSED',
+                'settlement_date' => '2026-12-01', 'fee_amount' => 0,
+                'eftpos_transaction_ids' => [$transaction->id],
+            ])->assertRedirect()->assertSessionHasErrors('eftpos_transaction_ids');
     }
 
     private function fixture(): array
