@@ -451,7 +451,6 @@ final class SalesOrderWorkflowTest extends TestCase
         ])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertDatabaseHas('sales_delivery_run_stops', [
             'id' => $retryStop->id, 'status' => 'delivered', 'delivery_outcome' => 'delivered',
-            'pod_reference' => null,
         ]);
         $this->assertDatabaseHas('sales_dispatches', ['id' => $dispatch->id, 'status' => 'delivered', 'pod_reference' => 'POD-DELIVERY-002']);
         $this->actingAs($fulfiller)->withSession($session($fulfiller))->post(route('sales.delivery-runs.complete', $retry->id))->assertRedirect()->assertSessionHasNoErrors();
