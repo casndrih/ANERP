@@ -55,3 +55,10 @@ Supported event types: `authorization.approved`, `authorization.declined`, `reve
 A signed \`reversal.confirmed\` event received after a posted settlement is only flagged for reconciliation; it does not create accounting entries. Finance users with \`finance.create\` raise a reversal case against that exact verified event and the original posted settlement. The case records provider/case references, reason code and narrative, evidence reference, chargeback date, amount and provider fee. Only a different user with \`finance.post\` can approve and post it.
 
 Posting creates a new balanced journal: debit EFTPOS clearing (account 1160) for the reversed sale amount, debit merchant-fee expense (6450) for any provider fee, and credit the original settlement bank ledger for the total bank debit. A corresponding unreconciled outbound bank transaction is created. The original POS receipt, settlement journal and settlement record are never edited. The case amount is capped by the remaining transaction value and the provider event can be used only once. This workflow records evidence references; it does not upload or store cardholder data.
+
+
+## Finance reconciliation report
+
+Finance users can open \`/finance/eftpos-reconciliation\` for a company- and active-branch-scoped period report. It lists eligible POS transactions not reserved by a settlement batch, declined/reversed transactions blocked from settlement, draft and posted batches, line-to-gross variances, bank-deposit variances and reconciliation state, post-settlement reversal cases, and provider webhook events flagged for manual review. A CSV export is available from the same filtered report.
+
+The pending-bank metric includes the unreconciled bank transactions created by posted EFTPOS settlement batches and posted reversal cases within the selected date range. It does not claim to reconcile external bank statements or independently verify provider payouts; finance must still match these transactions to the actual bank statement.

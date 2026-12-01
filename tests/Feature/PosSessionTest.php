@@ -416,15 +416,19 @@ final class PosSessionTest extends TestCase
                 return $totals['unsettled_count'] === 1 && $totals['unsettled_amount'] === 110.0;
             });
 
-        $otherCompany = Company::create(['name' => 'Other POS Co', 'is_active' => true]);
-        $otherBranch = Branch::create(['company_id' => $otherCompany->id, 'code' => 'OTHER', 'name' => 'Other', 'is_active' => true]);
-        DB::table('pos_transactions')->insert([
-            'company_id' => $otherCompany->id, 'branch_id' => $otherBranch->id,
-            'pos_session_id' => $session->id, 'customer_invoice_id' => $invoice->id,
-            'customer_id' => $customer->id, 'transaction_number' => 'POS-OTHER-TENANT',
-            'payment_method' => 'eftpos', 'amount' => 999, 'cash_tendered' => 0,
-            'change_amount' => 0, 'status' => 'posted', 'created_at' => now(), 'updated_at' => now(),
-        ]);
+        [$otherCompany, $otherBranch, $otherWarehouse, $otherDrawer, $otherCustomer, $otherCashier, $otherManager, $otherInvoice] = $this->fixture();
+        $this->actingAs($otherCashier)->withSession($this->sessionData($otherCompany, $otherCashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $otherWarehouse->id, 'cash_bank_account_id' => $otherDrawer->id,
+                'session_number' => 'TILL-OTHER-001', 'opening_float' => 0,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $otherSession = DB::table('pos_sessions')->where('session_number', 'TILL-OTHER-001')->first();
+        $this->actingAs($otherCashier)->withSession($this->sessionData($otherCompany, $otherCashier))
+            ->post(route('sales.pos.sale', $otherSession->id), [
+                'invoice_id' => $otherInvoice->id, 'transaction_number' => 'POS-OTHER-TENANT',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Other Acquirer',
+                'eftpos_authorization_code' => 'AUTH-OTHER-001',
+            ])->assertRedirect()->assertSessionHasNoErrors();
         $scoped = $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
             ->get(route('finance.eftpos-reconciliation.index'));
         $scoped->assertOk()->assertSee('POS-RECON-001')->assertDontSee('POS-OTHER-TENANT');
@@ -432,8 +436,9 @@ final class PosSessionTest extends TestCase
         $csv = $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
             ->get(route('finance.eftpos-reconciliation.export'));
         $csv->assertOk()->assertHeader('content-type', 'text/csv; charset=UTF-8');
-        self::assertStringContainsString('POS-RECON-001', $csv->streamedContent());
-        self::assertStringNotContainsString('POS-OTHER-TENANT', $csv->streamedContent());
+        $csvContent = $csv->streamedContent();
+        self::assertStringContainsString('POS-RECON-001', $csvContent);
+        self::assertStringNotContainsString('POS-OTHER-TENANT', $csvContent);
     }
 
     private function fixture(): array

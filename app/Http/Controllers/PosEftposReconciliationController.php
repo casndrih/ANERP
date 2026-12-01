@@ -163,10 +163,12 @@ class PosEftposReconciliationController extends Controller
         $linkedBankIds = DB::table('pos_eftpos_settlements')
             ->where('company_id', $companyId)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereBetween('settlement_date', [$from->toDateString(), $to->toDateString()])
             ->whereNotNull('bank_transaction_id')->pluck('bank_transaction_id')
             ->merge(DB::table('pos_eftpos_reversal_cases')
                 ->where('company_id', $companyId)->where('status', 'posted')
                 ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->whereBetween('chargeback_date', [$from->toDateString(), $to->toDateString()])
                 ->whereNotNull('bank_transaction_id')->pluck('bank_transaction_id'))->unique()->values();
 
         $pendingBank = DB::table('bank_transactions')->where('company_id', $companyId)
