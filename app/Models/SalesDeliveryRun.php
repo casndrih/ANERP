@@ -1,0 +1,3 @@
+<?php
+namespace App\Models;use Illuminate\Database\Eloquent\Model;use Illuminate\Database\Eloquent\Relations\HasMany;
+class SalesDeliveryRun extends Model{protected $guarded=[];protected function casts():array{return ['scheduled_at'=>'datetime','started_at'=>'datetime','completed_at'=>'datetime','cancelled_at'=>'datetime'];}public function stops():HasMany{return $this->hasMany(SalesDeliveryRunStop::class,'sales_delivery_run_id')->orderBy('stop_sequence');}}

@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Statement delivery history · ANERP</title><script src="https://cdn.tailwindcss.com"></script></head>
+<body class="min-h-screen bg-slate-100 p-4 text-slate-900 md:p-7"><main class="mx-auto max-w-6xl space-y-5">
+<header class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-sm text-slate-500">Receivables audit</p><h1 class="text-2xl font-bold">Statement delivery history</h1><p>{{ $account->code }} · {{ $account->name }}</p></div><a href="{{ route('finance.index') }}" class="rounded-full bg-white px-4 py-2 shadow-sm">Back to finance</a></header>
+<div class="overflow-x-auto rounded-2xl bg-white shadow-sm"><table class="w-full text-left text-sm"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-3">Created</th><th class="p-3">Recipient</th><th class="p-3">Period</th><th class="p-3">Status</th><th class="p-3">Sent</th><th class="p-3">Failure details</th></tr></thead><tbody>
+@forelse($deliveries as $delivery)<tr class="border-t border-slate-100 align-top"><td class="p-3">{{ $delivery->created_at }}</td><td class="p-3">{{ $delivery->recipient_email }}</td><td class="p-3">{{ $delivery->period_from ?? 'All history' }} – {{ $delivery->period_to ?? 'Current' }}</td><td class="p-3">{{ ucfirst($delivery->status) }}</td><td class="p-3">{{ $delivery->sent_at ?? '—' }}</td><td class="max-w-md p-3 text-rose-700">{{ $delivery->failure_reason ?? '—' }}</td></tr>
+@empty<tr><td colspan="6" class="p-8 text-center text-slate-500">No statement deliveries recorded.</td></tr>@endforelse
+</tbody></table></div><div>{{ $deliveries->links() }}</div></main></body></html>

@@ -32,6 +32,25 @@ class GstSummaryController extends Controller
         $zeroRatedSales = (float) (clone $sales)->where('gst_treatment', 'zero_rated')->sum($netSalesExpression);
         $taxableSales = (float) (clone $sales)->where('gst_treatment', 'standard')->sum($netSalesExpression);
         $outputGst = (float) (clone $sales)->where('gst_treatment', 'standard')->sum('gst_amount');
+        $debitNotes = DB::table('customer_debit_notes')->where('company_id', $companyId)->where('status', 'posted')
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereBetween('debit_note_date', [$from->toDateString(), $to->toDateString()])
+            ->whereIn('gst_treatment', ['standard', 'zero_rated', 'exempt']);
+        $totalSales = round($totalSales + (float) (clone $debitNotes)->sum('net_amount'), 2);
+        $exemptSales = round($exemptSales + (float) (clone $debitNotes)->where('gst_treatment', 'exempt')->sum('net_amount'), 2);
+        $zeroRatedSales = round($zeroRatedSales + (float) (clone $debitNotes)->where('gst_treatment', 'zero_rated')->sum('net_amount'), 2);
+        $taxableSales = round($taxableSales + (float) (clone $debitNotes)->where('gst_treatment', 'standard')->sum('net_amount'), 2);
+        $outputGst = round($outputGst + (float) (clone $debitNotes)->where('gst_treatment', 'standard')->sum('gst_amount'), 2);
+        $creditNotes = DB::table('customer_credit_notes')->where('company_id', $companyId)->where('status', 'posted')
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereBetween('credit_note_date', [$from->toDateString(), $to->toDateString()])
+            ->whereIn('gst_treatment', ['standard', 'zero_rated', 'exempt']);
+        $totalSales = round($totalSales - (float) (clone $creditNotes)->sum('net_amount'), 2);
+        $exemptSales = round($exemptSales - (float) (clone $creditNotes)->where('gst_treatment', 'exempt')->sum('net_amount'), 2);
+        $zeroRatedSales = round($zeroRatedSales - (float) (clone $creditNotes)->where('gst_treatment', 'zero_rated')->sum('net_amount'), 2);
+        $taxableSales = round($taxableSales - (float) (clone $creditNotes)->where('gst_treatment', 'standard')->sum('net_amount'), 2);
+        $outputGst = round($outputGst - (float) (clone $creditNotes)->where('gst_treatment', 'standard')->sum('gst_amount'), 2);
+
 
         $purchases = SupplierBill::where('company_id', $companyId)->where('status', 'posted')
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
@@ -58,12 +77,23 @@ class GstSummaryController extends Controller
             - (float) (clone $supplierCreditNotes)->sum('supplier_credit_notes.gst_amount')
             - (float) (clone $supplierStockReturns)->sum('supplier_stock_returns.gst_amount'), 2);
 
+        $netGstBeforeSection65A = round($outputGst - $inputCredits, 2);
+        $section65aRemittances = (float) DB::table('supplier_gst_remittances')
+            ->where('company_id', $companyId)->where('status', 'posted')
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+            ->whereBetween('remittance_date', [$from->toDateString(), $to->toDateString()])
+            ->sum('amount');
+        // Supplier GST withheld and remitted under G2 is a separate obligation; it is not the taxpayer's G1 line 16 credit.
+        $netGstAfterSection65A = $netGstBeforeSection65A;
+
         return view('finance.gst-summary.index', [
             'company' => $company, 'from' => $from->toDateString(), 'to' => $to->toDateString(),
             'totalSales' => $totalSales, 'exemptSales' => $exemptSales, 'zeroRatedSales' => $zeroRatedSales,
             'taxableSales' => $taxableSales, 'outputGst' => $outputGst,
             'eligiblePurchases' => $eligiblePurchases, 'inputCredits' => $inputCredits,
-            'netGst' => round($outputGst - $inputCredits, 2), 'assignedBranchId' => $branchId,
+            'netGstBeforeSection65A' => $netGstBeforeSection65A,
+            'section65aRemittances' => $section65aRemittances,
+            'netGst' => $netGstAfterSection65A, 'assignedBranchId' => $branchId,
         ]);
     }
 }
