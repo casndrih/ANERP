@@ -14,6 +14,7 @@ use App\Http\Controllers\CustomerSalesReturnController;
 use App\Http\Controllers\PosSessionController;
 use App\Http\Controllers\PosEftposSettlementController;
 use App\Http\Controllers\PosEftposReversalController;
+use App\Http\Controllers\PosEftposReconciliationController;
 use App\Http\Controllers\PosRefundController;
 use App\Http\Controllers\GstSummaryController;
 use App\Http\Controllers\GstReturnController;
@@ -135,6 +136,8 @@ Route::middleware(['auth', EnsureCompanyAccess::class, EnsureMfaVerified::class,
     Route::post('/hr/leave/{leave}/decision', [HumanResourcesController::class, 'decideLeave'])->name('hr.leave.decision');
     Route::post('/hr/attendance', [HumanResourcesController::class, 'storeAttendance'])->name('hr.attendance.store');
     Route::get('/finance', [FinanceController::class, 'index'])->name('finance.index');
+    Route::get('/finance/eftpos-reconciliation', [PosEftposReconciliationController::class, 'index'])->name('finance.eftpos-reconciliation.index');
+    Route::get('/finance/eftpos-reconciliation.csv', [PosEftposReconciliationController::class, 'export'])->name('finance.eftpos-reconciliation.export');
     Route::get('/finance/fx-rates', [ForeignExchangeRateController::class, 'index'])->name('finance.fx-rates.index');
     Route::post('/finance/fx-rates', [ForeignExchangeRateController::class, 'store'])->name('finance.fx-rates.store');
     Route::post('/finance/fx-rates/{rate}/approve', [ForeignExchangeRateController::class, 'approve'])->name('finance.fx-rates.approve');

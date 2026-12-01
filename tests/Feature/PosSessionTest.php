@@ -392,6 +392,50 @@ final class PosSessionTest extends TestCase
         self::assertSame($journalCount, DB::table('journal_entries')->where('company_id', $company->id)->count() - 1);
     }
 
+
+    public function test_eftpos_reconciliation_report_is_company_and_branch_scoped_and_exports_csv(): void
+    {
+        [$company, $branch, $warehouse, $cashDrawer, $customer, $cashier, $manager, $invoice] = $this->fixture();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.open'), [
+                'warehouse_id' => $warehouse->id, 'cash_bank_account_id' => $cashDrawer->id,
+                'session_number' => 'TILL-RECON-001', 'opening_float' => 0,
+            ])->assertRedirect()->assertSessionHasNoErrors();
+        $session = DB::table('pos_sessions')->where('session_number', 'TILL-RECON-001')->first();
+        $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->post(route('sales.pos.sale', $session->id), [
+                'invoice_id' => $invoice->id, 'transaction_number' => 'POS-RECON-001',
+                'payment_method' => 'eftpos', 'eftpos_provider' => 'Example Acquirer',
+                'eftpos_authorization_code' => 'AUTH-RECON-001',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $response = $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->get(route('finance.eftpos-reconciliation.index'));
+        $response->assertOk()->assertSee('EFTPOS reconciliation')->assertSee('POS-RECON-001')
+            ->assertViewHas('totals', function ($totals) {
+                return $totals['unsettled_count'] === 1 && $totals['unsettled_amount'] === 110.0;
+            });
+
+        $otherCompany = Company::create(['name' => 'Other POS Co', 'is_active' => true]);
+        $otherBranch = Branch::create(['company_id' => $otherCompany->id, 'code' => 'OTHER', 'name' => 'Other', 'is_active' => true]);
+        DB::table('pos_transactions')->insert([
+            'company_id' => $otherCompany->id, 'branch_id' => $otherBranch->id,
+            'pos_session_id' => $session->id, 'customer_invoice_id' => $invoice->id,
+            'customer_id' => $customer->id, 'transaction_number' => 'POS-OTHER-TENANT',
+            'payment_method' => 'eftpos', 'amount' => 999, 'cash_tendered' => 0,
+            'change_amount' => 0, 'status' => 'posted', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $scoped = $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->get(route('finance.eftpos-reconciliation.index'));
+        $scoped->assertOk()->assertSee('POS-RECON-001')->assertDontSee('POS-OTHER-TENANT');
+
+        $csv = $this->actingAs($cashier)->withSession($this->sessionData($company, $cashier))
+            ->get(route('finance.eftpos-reconciliation.export'));
+        $csv->assertOk()->assertHeader('content-type', 'text/csv; charset=UTF-8');
+        self::assertStringContainsString('POS-RECON-001', $csv->streamedContent());
+        self::assertStringNotContainsString('POS-OTHER-TENANT', $csv->streamedContent());
+    }
+
     private function fixture(): array
     {
         $company = Company::create(['name' => 'POS Co', 'is_active' => true]);
